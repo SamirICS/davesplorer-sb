@@ -13,11 +13,15 @@ On Debian/Ubuntu, install the build dependencies if they are missing:
 sudo apt install build-essential cmake ninja-build git pkg-config libglib2.0-dev \
   libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
   libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libdecor-0-dev \
-  libegl1-mesa-dev libgl1-mesa-dev wayland-protocols
+  libegl1-mesa-dev libgl1-mesa-dev wayland-protocols libarchive-dev
 ```
 
+`sudo apt install 7zip` is optional: with it, archives libarchive cannot open
+(encrypted 7z and RAR, WIM, DMG, MSI, SquashFS...) extract too.
+
 Use CMake 3.24+ and a compiler supporting C++20. The first configure downloads
-SDL3, Dear ImGui, and the test engine; subsequent builds reuse them.
+SDL3, Dear ImGui, the test engine, md4c and the PDFium prebuilt (checked
+against its SHA-256); subsequent builds reuse them.
 
 ```sh
 ./build.sh                         # configure, build, and run both test suites
@@ -34,7 +38,8 @@ Both Wayland and X11 are supported. Assets are staged beside the executable;
 settings and the dock layout live in `$XDG_CONFIG_HOME/davesplorer`
 (default `~/.config/davesplorer`). Home and special folders follow the
 Linux desktop configuration. “This PC” shows the root filesystem and mounted
-volumes exposed by GIO.
+volumes exposed by GIO, and follows them live: a USB disk mounted or
+unmounted while Davesplorer is open appears or disappears on its own.
 
 Linux paths are case-sensitive, use `/`, and preserve spaces and backslashes
 in filenames. Delete uses the desktop trash through GIO; permanent deletion
@@ -45,15 +50,40 @@ progress and conflict dialogs, and large operations run synchronously.
 
 File cut/copy/paste offers GNOME and KDE clipboard formats and URI lists.
 Incoming file drops and dragging between Davesplorer views are supported.
-**Dragging out to another application is not implemented on Linux yet; use
-copy/paste instead.** The tests use SDL’s dummy video driver so clipboard
-checks do not alter your desktop clipboard. External desktop interoperability
-still depends on the receiving application.
+The tests use SDL’s dummy video driver so clipboard checks do not alter your
+desktop clipboard. External desktop interoperability still depends on the
+receiving application.
+
+Dragging out works too: carry the selection past the window edge and drop it
+on Files, the desktop, an editor, a terminal, or a browser — a web chat’s
+message box takes it as an attachment. The items travel as a `text/uri-list`,
+the format all of those read, and the receiving program does the copying.
+A plain drag offers a copy; hold `Shift` to ask for a move, which a file
+manager honours and a browser ignores. `Escape` cancels. On X11 this is an
+XDND drag; on native Wayland it is the compositor’s own drag. GNOME before 48
+lacks the protocol SDL wants for Wayland, so there Davesplorer runs under
+XWayland, and Mutter carries the X11 drag over to Wayland programs such as
+Firefox. A sandboxed (Flatpak) program sees the drop but may not be allowed
+to read files outside its sandbox.
 
 “Open in system file manager” uses the desktop’s folder handler; revealing
 an item uses `org.freedesktop.FileManager1` with a folder-opening fallback.
 “Open terminal here” finds an installed terminal launcher. The Windows
 registration script and Explorer interceptor apply only to Windows.
+
+“Pin to dash” adds the focused item to the GNOME dash — the GSettings key
+`org.gnome.shell favorite-apps` — and reads “Unpin from dash” once it is
+there. It works on a `.desktop` launcher and on any program the execute bit
+makes runnable, the same files “Run” accepts. The dash names applications by
+desktop ID rather than by path, so anything outside an applications directory
+is put into `~/.local/share/applications` first: a launcher is copied under
+its own name, and a plain program gets a generated entry named
+`davesplorer-<program>.desktop`, prefixed so that pinning `~/bin/code` cannot
+collide with the real `code.desktop`. An installed entry that is neither ours
+nor already identical is never overwritten — the pin fails and says so.
+Unpinning removes the dash entry but leaves the launcher on disk. GNOME is
+the only desktop with a favourites list Davesplorer can write, so the menu
+entry is greyed out everywhere else, including KDE Plasma, Windows and macOS.
 
 ## What it does (Windows feature reference)
 
@@ -86,6 +116,22 @@ registration script and Explorer interceptor apply only to Windows.
   opens a second view of the current folder next to it in one step, for a
   dual-pane layout. `Ctrl+Tab` cycles views, `Ctrl+W` closes the active one,
   and closing the last view exits. The layout is remembered.
+- **Pinned views**: right-click a view's tab and choose **Pin**. The tab
+  shows a pin and the view reopens at the next launch, in the folder it was
+  showing and docked where it sat; **Remove pin** on the same menu undoes
+  it. Pins are written to `settings.ini` straight away. A pinned folder
+  that is missing at startup (an unmounted drive) is skipped but kept, and
+  comes back once the folder does. A folder passed on the command line
+  replaces the unpinned views only.
+- **Saved layouts**: **File > Save layout as...** writes the current
+  arrangement to a `.dslayout` file of your choosing: every open folder
+  view with its folder, view mode and pin, how the window is split between
+  them, which tab each stack shows in front, and where the navigation pane
+  sits. **File > Open layout...** and **File > Recent layouts** (the last
+  eight) bring one back, replacing the open views, pinned views included,
+  with the layout's. **File > Save layout** overwrites the layout last
+  opened or saved. Layouts are suggested a `layouts` folder beside
+  `settings.ini`; the file dialogs are the desktop's own.
 - **File operations**: New folder (`Ctrl+Shift+N`), new text file, Rename
   (`F2`), Delete to Recycle Bin (`Del`), Delete permanently (`Shift+Del`),
   Copy as path. Copy and move go through the Windows shell, so its progress
@@ -112,8 +158,9 @@ registration script and Explorer interceptor apply only to Windows.
   the details table, and the choice is remembered for new views. Names are
   cut to two lines; the tooltip has the whole one.
 - **Image viewer**: double-clicking an image opens it in a file view, a
-  dockable window beside the folder view (drag its tab anywhere a folder
-  view can go). Wheel zooms about the cursor, dragging pans, double-click
+  dockable window on the right of the folder view (drag its tab anywhere
+  a folder view can go). The first file view splits the folder view in
+  two; later ones join it there as tabs. Wheel zooms about the cursor, dragging pans, double-click
   flips between fit and real pixels, `+`/`-`/`0`/`1` zoom in, out, fit and
   100%, `Left`/`Right` step through the folder's images, `Ctrl+W` closes.
   The toolbar jumps the folder view to the file or opens it with the
@@ -122,10 +169,100 @@ registration script and Explorer interceptor apply only to Windows.
   and "Open with default program" are always there. Very large images are
   shown reduced; animated GIFs show their first frame; EXIF rotation is
   not applied.
+- **PDF viewer**: double-clicking a `.pdf` shows every page in one scrolled
+  column, rendered by PDFium on a thread of its own (the engine and canvas
+  come from [davepdf](https://github.com/evaderkrub/davepdf)). Fit width,
+  fit page, zoom (toolbar, `+`/`-`, `Ctrl`+wheel about the pointer),
+  rotate (`R`), the page box to jump to a page, the document's outline
+  under Contents, and its links: inside the document they jump, web links
+  open in the browser. `Ctrl+F` finds, lighting up every match; `Enter`
+  and `F3` step through them. Drag across text to select it and `Ctrl+C`
+  copies it (the whole page when nothing is selected); drag elsewhere
+  pans. A password-protected file asks for its password.
+- **Markdown viewer**: a `.md` file is shown rendered, the way a code host
+  shows a README: headings, emphasis, inline code, lists and task lists,
+  quotes, code blocks with a Copy button, tables with their alignment,
+  the file's own pictures (web pictures, such as badges, show as their
+  alt text and are never fetched), and raw HTML reduced to what reads as
+  text, keeping `<img>` and `<br>`. Links go where they point: a heading
+  in the file, another Markdown file (opened in the same view, with Back,
+  `Backspace` or the mouse's back button to return), a folder (in the
+  folder view), another file, or a web page in the browser. Contents
+  lists the headings, `Ctrl+F` finds, Source shows the text itself to
+  select and copy, and an edit saved in another program is picked up
+  within a second. **View > Open PDF and Markdown in Davesplorer** turns
+  the double-click behaviour off for both; "View in Davesplorer" stays in
+  the context menu. `davesplorer file.pdf` (or `.md`) opens the folder
+  with the file shown, so Davesplorer can be the desktop's handler for
+  either.
+- **Text viewer**: source code, scripts, JSON, YAML, logs and the rest
+  (`.py`, `.sh`, `.json`, `.cpp`, `.asc`, `.dbc` and about 150 other
+  extensions) open as text in the fixed-width face with line numbers. A
+  file with no extension (`Makefile`, `LICENSE`, a script) opens the same
+  way when it reads as text, and any file that reads as text, whatever
+  its extension, can be opened with "View in Davesplorer". UTF-8, UTF-16
+  with a byte-order mark and Latin-1 are read; LF, CRLF and CR line ends
+  all work. Drag to select (double-click a word, triple-click a line),
+  `Ctrl+C` copies, `Ctrl+F` finds, `Ctrl+G` goes to a line. Only the lines
+  in view are drawn, so a large log scrolls freely; files over 128 MB show
+  their first 128 MB. An edit saved elsewhere shows within a second, and a
+  view scrolled to the end stays there, so a growing log can be watched.
+  **View > Open text files in Davesplorer** turns the double-click off.
+- **Extract archives** (Linux): right-click an archive for "Extract here",
+  "Extract to "name/"" or "Extract to..." (a folder of your choosing);
+  double-click asks which, or opens it with its program, until told what
+  to do every time (**View > Double-click on an archive**). ZIP (with a
+  passphrase too), 7z, RAR, tar and its .gz/.bz2/.xz/.zst/.lz4 forms, a bare
+  .gz/.xz/.zst file, ISO, CAB, CPIO, DEB and RPM are read by libarchive in
+  the app; 7-Zip, when installed, takes the rest. An archive holding one
+  folder is not nested in a second one. Everything is unpacked into a
+  hidden folder first and moved into place at the end, so Cancel, a wrong
+  passphrase or a damaged archive leaves nothing half-done; names already
+  taken ask Replace (to the trash), Skip or Keep both. Nothing is written
+  outside the destination: `..`, absolute paths and paths through links
+  are skipped and reported. Edit > Undo sends what was unpacked to the
+  trash.
+- **Settings menu**: the options that are not about one view, with
+  "All settings..." opening a Settings window. **Move archives to
+  'zipped-originals' after extracting** puts each archive away in a
+  folder of that name beside it once it is unpacked (the name is yours to
+  pick; Undo brings the archive back). **Also extract archives found
+  inside** goes on into every archive among what was unpacked, each into
+  its own folder beside it, up to 8 levels down and 500 archives.
+- **Vertical tabs** (Settings menu): each pane lists its tabs down its
+  left side instead of in a row on top, with "+" at the bottom for a new
+  tab in that pane, the way Directory Opus shows folder tabs. A split
+  gives each half its own column. Click to switch, drag a tab onto another
+  to reorder, middle-click or right-click to close; the column's width is
+  dragged at its edge and remembered. Folder tabs carry the shortcut bar's
+  red folder, in larger type than the rest of the interface.
+- **Font and text size** (Settings menu, or Appearance in the Settings
+  window): Open Sans, which ships with the app, or Ubuntu, Noto Sans,
+  DejaVu Sans, Liberation Sans or Fira Code where installed, at 12 to 30
+  pixels. This sizes the text only; zoom (Ctrl + mouse wheel) still scales
+  everything.
+- **Starts where you left off**: the views, their tabs, the splits and
+  which tab was in front come back at the next start, from a
+  `session.dslayout` written beside the settings whenever the layout
+  changes, so a crash or a kill keeps it too. Starting Davesplorer on a
+  folder opens that folder instead. Settings > All settings... > Starting
+  turns it off. Image and document viewers and Programs windows are left
+  out, as they are from saved layouts.
+- **Settings are saved as they change**, within half a second and by
+  writing a new file and renaming it over the old one, so a crash, a kill
+  or a second window closing later keeps them; not only at a clean exit.
 - **Context menus** on items and on the empty area, plus "Show in Windows
   Explorer" and "Open terminal here". Each view's status bar also has New
   folder, Open terminal and Open in Windows Explorer buttons at its right
   end.
+- **Open git remote**: on the context menu of a folder, a file, or the
+  empty area, when the folder is inside a git repository (a worktree or a
+  submodule counts). It opens the remote's web page in the default
+  browser: one entry for one remote, a submenu naming each for several.
+  `git@host:owner/repo.git` and `ssh://` addresses are opened as
+  `https://host/owner/repo`, and a user name or token in the URL is
+  dropped. A remote that is a local path is listed but greyed out. The
+  repository's own files are read, so git need not be installed.
 - **Run a program** (Linux): a file the execute bit makes runnable is
   recognised as one -- the application icon and "Application" in the Type
   column where it has no extension -- and the item context menu's "Run"
@@ -227,6 +364,7 @@ anything: set `DSP_SHIM_DRYRUN=1` and it appends each decision to
     tools/make_icon.py    regenerates the icon
     tests/                console test binaries
     cmake/dsp_imconfig.h  ImGui configuration (test-engine hooks on)
+    cmake/Info.plist.in   macOS bundle keys
 
 The interface reads application state and owns none of it. `app::AppState`
 and `app::Tab` are plain structs; the unit tests exercise navigation,
@@ -243,8 +381,8 @@ downloads SDL3, Dear ImGui, and the test engine.
 
 ```sh
 ./build.sh                         # configure, build, and run both test suites
-./build/macos-release/stage/davesplorer
-./build/macos-release/stage/davesplorer "$HOME/Downloads"
+open ./build/macos-release/stage/davesplorer.app
+./build/macos-release/stage/davesplorer.app/Contents/MacOS/davesplorer "$HOME/Downloads"
 ./build.sh debug                   # optional debug build
 ```
 
@@ -253,8 +391,17 @@ downloads SDL3, Dear ImGui, and the test engine.
 `ctest --preset macos-release --output-on-failure`. SDL renders through
 Metal.
 
-Assets are staged beside the executable; settings and the dock layout live in
-`~/Library/Application Support/davesplorer`. Home and special folders come
+The build produces a real `davesplorer.app`: without a bundle, macOS has no
+icon, name or identity to read for the app and shows it in the Dock
+borrowing the icon of whatever launched it. `Contents/Resources` holds the
+icon and the assets, and `platform::ExecutableDir` resolves there inside a
+bundle, so assets load the same way as on the other platforms. The `.icns`
+is generated at build time from the same 256px PNG the other platforms use,
+by `sips` and `iconutil`; 256px is that PNG's ceiling, which covers the Dock
+at Retina but leaves Finder's largest preview soft. The bundle declares no
+document types, so Finder does not offer Davesplorer as a handler for
+folders; pass a path on the command line instead. Settings and the dock
+layout live in `~/Library/Application Support/davesplorer`. Home and special folders come
 from the standard search paths, with Movies in place of Videos. “This PC”
 shows the root volume and everything mounted under `/Volumes`, named the way
 Finder names it. Items are hidden by a leading dot or by the filesystem’s
@@ -280,8 +427,7 @@ applications see a plain copy. Off the Cocoa driver, which is how the tests
 run, the clipboard is a private pasteboard, so a test run leaves whatever
 you have copied alone.
 **Dragging out to another application is not implemented on macOS yet; use
-copy/paste instead.** The build produces a plain executable rather than an
-`.app` bundle, so there is no Dock icon or menu bar of its own.
+copy/paste instead.**
 
 ## Windows build
 
@@ -304,7 +450,8 @@ Project code compiles with `/W4 /WX /permissive-`.
 ## Tests
 
 - `davesplorer_unit_tests` covers path handling, number formatting, settings
-  round-trips, navigation history, listing/sort/filter, selection rules and
+  and layout-file round-trips, pinned views at startup, git remote lookup
+  and URL mapping, navigation history, listing/sort/filter, selection rules and
   file operations against a scratch folder under `%TEMP%`.
 - `davesplorer_e2e_tests` runs the real interface headless under the Dear
   ImGui Test Engine: it types into the address bar, double-clicks folders,
@@ -313,8 +460,10 @@ Project code compiles with `/W4 /WX /permissive-`.
   zooms, switches themes, opens, cycles and closes views, splits a view and
   drags a file from one side to the other, creates, renames, deletes and
   cut/copy-pastes files through the dialogs and shortcuts, drags rows onto
-  folders, breadcrumbs and the navigation tree, and simulates a drop
-  arriving from another program.
+  folders, breadcrumbs and the navigation tree, simulates a drop arriving
+  from another program, pins a view from its tab's menu, saves a split
+  layout and opens it again from the recent list, and offers a fake
+  repository's remotes on the context menu.
   `davesplorer_e2e_tests <name-filter> -v` runs one test with a debug log.
 
 The unit tests exercise the real Windows clipboard and put any text that
@@ -329,4 +478,7 @@ third-party assets keep their own licenses, each beside the files in
 `assets/fonts`: Open Sans and Fira Code under the SIL Open Font License 1.1,
 Material Icons under the Apache License 2.0. SDL3, Dear ImGui and the ImGui
 Test Engine are fetched at build time under their respective zlib and MIT
-licenses.
+licenses, as is md4c (MIT). PDFium is fetched as the prebuilt shared
+library from the pdfium-binaries project and staged beside the executable;
+its license (BSD-3-Clause, with those of the libraries it bundles) is
+staged as `assets/licenses/PDFium.txt`, and md4c's beside it.

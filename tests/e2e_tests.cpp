@@ -9,18 +9,26 @@
 #include "app/Navigation.h"
 #include "app/PathUtil.h"
 #include "app/Selection.h"
+#include "app/Extract.h"
 #include "app/FileOps.h"
+#include "app/Layout.h"
 #include "app/Shortcuts.h"
+#include "app/FolderSize.h"
 #include "app/TreeScan.h"
 #include "platform/Clipboard.h"
 #include "platform/FileSystem.h"
+#include "platform/Shell.h"
 #include "platform/Strings.h"
 #include "ui/Fonts.h"
+#include "ui/IconsMaterialDesign.h"
 #include "ui/MainWindow.h"
 #include "ui/Textures.h"
 #include "ui/Theme.h"
 #include "ui/Thumbnails.h"
 #include "ui/UiState.h"
+
+#include "TestArchive.h"
+#include "TestPdf.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -37,8 +45,13 @@
 #include <filesystem>
 #undef Yield   // windows.h defines Yield() as a macro, which breaks ctx->Yield()
 
+#include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <thread>
+#include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <string>
 
 namespace
@@ -102,6 +115,19 @@ void ResetScratch(Fixture& fx)
     WriteFile(app::JoinPath(deeper, "leaf.txt"), "leaf");
 }
 
+// The window behind a view, and the tab it shows in its dock node.
+ImGuiWindow* ViewWindow(ImGuiTestContext* ctx, int tabId)
+{
+    return ctx->WindowInfo(ImGuiTestRef(ui::ViewWindowId(tabId))).Window;
+}
+
+int TabIndexOf(Fixture& fx, int tabId)
+{
+    for (int i = 0; i < (int)fx.state.tabs.size(); ++i)
+        if (fx.state.tabs[(size_t)i].id == tabId) return i;
+    return -1;
+}
+
 // Each view is a window named "<folder>###view<id>"; the ID part is what
 // the tests address, so the title can change with navigation.
 ImGuiTestRef ActiveViewRef(Fixture& fx)
@@ -123,8 +149,25 @@ void GoToScratch(ImGuiTestContext* ctx, Fixture& fx)
     app::OpenTab(fx.state, fx.root);
     fx.state.settings.uiScale = 1.0f;
     fx.state.settings.showHidden = false;
+    fx.state.undoHistory.clear();
+    while (!fx.state.programViews.empty()) app::CloseProgramsView(fx.state, 0);
+    fx.state.fileViews.clear();   // a test that failed with a viewer open must not leave it over the next
     fx.ui = ui::UiState{};
+    // A test that failed with a dialog up must not leave it over the next.
+    ctx->PopupCloseAll();
     ctx->Yield(3);
+}
+
+// A move asks first: the Move dialog is up, and its Move button does it.
+void ConfirmMove(ImGuiTestContext* ctx)
+{
+    ctx->Yield(2);
+    IM_CHECK(ImGui::GetTopMostPopupModal() != nullptr);
+    IM_CHECK(g_fx->ui.dialog == ui::Dialog::Move);
+    ctx->SetRef("//Move");
+    ctx->ItemClick("Move");
+    ctx->Yield(3);
+    IM_CHECK(ImGui::GetTopMostPopupModal() == nullptr);
 }
 
 // A stand-in for the renderer's texture upload: ImGui asks for textures to
@@ -416,7 +459,7 @@ void RegisterTests(ImGuiTestEngine* e)
         IM_CHECK(src != 0);
         ctx->SetRef(ImGuiTestRef(ui::ViewWindowId(rightId)));
         ctx->ItemDragAndDrop(ImGuiTestRef(src), "**/###sub");
-        ctx->Yield(3);
+        ConfirmMove(ctx);
         const std::string sub = app::JoinPath(fx.root, "sub");
         IM_CHECK(platform::PathExists(app::JoinPath(sub, "alpha.txt")));
         IM_CHECK(!platform::PathExists(app::JoinPath(fx.root, "alpha.txt")));
@@ -467,7 +510,7 @@ void RegisterTests(ImGuiTestEngine* e)
         IM_CHECK(ImGui::IsDragDropActive());
         IM_CHECK_EQ(fx.ui.dragPaths.size(), (size_t)1);
         ctx->MouseUp(0);
-        ctx->Yield(3);
+        ConfirmMove(ctx);
         IM_CHECK(platform::PathExists(app::JoinPath(sub, "alpha.txt")));
         IM_CHECK(!platform::PathExists(app::JoinPath(fx.root, "alpha.txt")));
     };
@@ -583,7 +626,7 @@ void RegisterTests(ImGuiTestEngine* e)
         ctx->ItemDoubleClick("**/###sub");
         ctx->Yield(2);
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
-        ctx->Yield(3);
+        ConfirmMove(ctx);
         IM_CHECK(platform::PathExists(app::JoinPath(app::JoinPath(fx.root, "sub"), "beta.md")));
         IM_CHECK(!platform::PathExists(app::JoinPath(fx.root, "beta.md")));
         IM_CHECK(!platform::ClipboardHasFiles());
@@ -606,9 +649,11 @@ void RegisterTests(ImGuiTestEngine* e)
         IM_CHECK_STR_EQ(fx.ui.dropHoverPath.c_str(), app::JoinPath(fx.root, "sub").c_str());
         ctx->MouseUp(0);
         ctx->Yield(3);
-        IM_CHECK_STR_EQ(fx.ui.dialogMessage.c_str(), "");
-        IM_CHECK(ImGui::GetTopMostPopupModal() == nullptr);
         IM_CHECK(!ImGui::IsDragDropActive());
+        // Nothing has moved until the dialog says so.
+        IM_CHECK(platform::PathExists(app::JoinPath(fx.root, "alpha.txt")));
+        IM_CHECK_STR_EQ(fx.ui.dialogMessage.c_str(), "Move 'alpha.txt' to sub?");
+        ConfirmMove(ctx);
         IM_CHECK(platform::PathExists(app::JoinPath(app::JoinPath(fx.root, "sub"), "alpha.txt")));
         IM_CHECK(!platform::PathExists(app::JoinPath(fx.root, "alpha.txt")));
         IM_CHECK_EQ(fx.state.active().entries.size(), (size_t)3);
@@ -646,7 +691,7 @@ void RegisterTests(ImGuiTestEngine* e)
         // From inside sub, onto the parent's breadcrumb: up it goes.
         const size_t n = app::Breadcrumbs(sub).size();
         ctx->ItemDragAndDrop("**/###inner.txt", ("**/###crumb" + std::to_string(n - 2)).c_str());
-        ctx->Yield(3);
+        ConfirmMove(ctx);
         IM_CHECK(platform::PathExists(app::JoinPath(fx.root, "inner.txt")));
         IM_CHECK(!platform::PathExists(app::JoinPath(sub, "inner.txt")));
     };
@@ -670,7 +715,7 @@ void RegisterTests(ImGuiTestEngine* e)
         ctx->Yield(3);
         RefActiveView(ctx, fx);
         ctx->ItemDragAndDrop("**/###gamma.png", "//Navigation/**/###sub");
-        ctx->Yield(3);
+        ConfirmMove(ctx);
         IM_CHECK(platform::PathExists(app::JoinPath(sub, "gamma.png")));
         IM_CHECK(!platform::PathExists(app::JoinPath(fx.root, "gamma.png")));
     };
@@ -706,6 +751,76 @@ void RegisterTests(ImGuiTestEngine* e)
         fx.ui.externalDrop.ctrl = true;
         ctx->Yield(3);
         IM_CHECK(platform::PathExists(app::JoinPath(fx.root, "dropped.txt")));
+    };
+
+    t = IM_REGISTER_TEST(e, "explorer", "move_cancelled_leaves_files");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        RefActiveView(ctx, fx);
+        ctx->ItemDragAndDrop("**/###alpha.txt", "**/###sub");
+        ctx->Yield(2);
+        IM_CHECK(fx.ui.dialog == ui::Dialog::Move);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK(ImGui::GetTopMostPopupModal() == nullptr);
+        IM_CHECK(platform::PathExists(app::JoinPath(fx.root, "alpha.txt")));
+        IM_CHECK(!platform::PathExists(app::JoinPath(app::JoinPath(fx.root, "sub"), "alpha.txt")));
+        IM_CHECK(fx.state.undoHistory.empty());
+
+        // A move from another program asks too.
+        const std::string outside = app::JoinPath(fx.exeDir, "moved_in.txt");
+        WriteFile(outside, "from elsewhere");
+        fx.ui.externalDrop = ui::UiState::ExternalDrop{};
+        fx.ui.externalDrop.paths.push_back(outside);
+        fx.ui.externalDrop.completed = true;
+        fx.ui.externalDrop.shift = true;
+        ConfirmMove(ctx);
+        IM_CHECK(platform::PathExists(app::JoinPath(fx.root, "moved_in.txt")));
+        IM_CHECK(!platform::PathExists(outside));
+    };
+
+    t = IM_REGISTER_TEST(e, "explorer", "undo_move_and_rename");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        RefActiveView(ctx, fx);
+        ctx->ItemDragAndDrop("**/###alpha.txt", "**/###sub");
+        ConfirmMove(ctx);
+        const std::string sub = app::JoinPath(fx.root, "sub");
+        IM_CHECK(platform::PathExists(app::JoinPath(sub, "alpha.txt")));
+        IM_CHECK_EQ(fx.state.undoHistory.size(), (size_t)1);
+
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###beta.md");
+        ctx->KeyPress(ImGuiKey_F2);
+        ctx->Yield(2);
+        ctx->SetRef("//Rename");
+        ctx->ItemInputValue("##name", "delta.md");
+        ctx->Yield(3);
+        IM_CHECK_EQ(fx.state.undoHistory.size(), (size_t)2);
+
+        // Ctrl+Z asks about the newest, and Enter answers it.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+        ctx->Yield(2);
+        IM_CHECK(fx.ui.dialog == ui::Dialog::Undo);
+        IM_CHECK_STR_EQ(fx.ui.dialogMessage.c_str(), "Rename 'delta.md' back to 'beta.md'?");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(ImGui::GetTopMostPopupModal() == nullptr);
+        IM_CHECK(platform::PathExists(app::JoinPath(fx.root, "beta.md")));
+
+        // The move, from the Edit menu this time.
+        ctx->SetRef(ui::kHostWindow);
+        ctx->MenuClick("Edit/###Undo");
+        ctx->Yield(2);
+        IM_CHECK(fx.ui.dialog == ui::Dialog::Undo);
+        ctx->SetRef("//Undo");
+        ctx->ItemClick("Undo");
+        ctx->Yield(3);
+        IM_CHECK(platform::PathExists(app::JoinPath(fx.root, "alpha.txt")));
+        IM_CHECK(!platform::PathExists(app::JoinPath(sub, "alpha.txt")));
+        IM_CHECK(fx.state.undoHistory.empty());
     };
 
     t = IM_REGISTER_TEST(e, "explorer", "command_line_select_scrolls_into_view");
@@ -799,6 +914,46 @@ void RegisterTests(ImGuiTestEngine* e)
         // The three files, selected by vertical overlap; the sub folder sits
         // above alpha and is left out.
         IM_CHECK_EQ(app::SelectedCount(fx.state.active()), 3);
+    };
+
+    t = IM_REGISTER_TEST(e, "explorer", "lasso_scrolls_past_the_edge");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        for (app::ViewMode mode : { app::ViewMode::Details, app::ViewMode::Thumbnails })
+            {
+            GoToScratch(ctx, fx);
+            fx.state.settings.showStatusBar = true;
+            for (int i = 0; i < 80; ++i) WriteFile(app::JoinPath(fx.root, "row" + std::to_string(i) + ".txt"), "x");
+            fx.state.active().viewMode = mode;
+            app::Refresh(fx.state.active());
+            ctx->Yield(3);
+            RefActiveView(ctx, fx);
+            // The last file starts below the fold, so it is not drawn.
+            IM_CHECK(!ctx->ItemExists("**/###row79.txt"));
+            const ImGuiTestItemInfo sub = ctx->ItemInfo("**/###sub");
+            ImGuiWindow* view = ctx->WindowInfo(ActiveViewRef(fx)).Window;
+            IM_CHECK(sub.ID != 0 && view != nullptr);
+
+            // Press in the right margin beside the first item, drag into the
+            // status bar under the list and hold still: the list scrolls by
+            // itself until the band reaches the end.
+            ctx->MouseMoveToPos(ImVec2(view->InnerRect.Max.x - 12.0f, sub.RectFull.GetCenter().y));
+            ctx->MouseDown(0);
+            ctx->MouseMoveToPos(ImVec2(sub.RectFull.GetCenter().x, view->InnerRect.Max.y - 3.0f));
+            ctx->Yield(2);
+            IM_CHECK(fx.ui.view(fx.state.active().id).lassoActive);
+            IM_CHECK(fx.ui.animating);
+            ctx->Yield(600);
+            IM_CHECK(ctx->ItemExists("**/###row79.txt"));
+            ctx->MouseUp(0);
+            ctx->Yield(2);
+
+            // Everything from the first item to the last is taken, including
+            // the rows that were never on screen together with the first.
+            const app::Tab& tab = fx.state.active();
+            IM_CHECK_EQ(app::SelectedCount(tab), (int)tab.entries.size());
+            IM_CHECK(!fx.ui.animating);
+            }
     };
 
     t = IM_REGISTER_TEST(e, "explorer", "shortcut_bar_pin_jump_clear");
@@ -993,6 +1148,258 @@ void RegisterTests(ImGuiTestEngine* e)
         fx.state.settings.openImagesInApp = true;
     };
 
+    // A Markdown file opens in the viewer on the right of the folder view,
+    // not as a tab over it; a second file joins the first there as a tab;
+    // find counts every match.
+    t = IM_REGISTER_TEST(e, "explorer", "markdown_view_opens_on_the_right");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        WriteFile(app::JoinPath(fx.root, "README.md"), "# Read me\n\nThe fox and the other fox.\n\n- [ ] a task\n\n```\nfox in code\n```\n");
+        WriteFile(app::JoinPath(fx.root, "NOTES.md"), "# Notes\n");
+        app::Refresh(fx.state.active());
+        ctx->Yield(3);
+        RefActiveView(ctx, fx);
+        ctx->ItemDoubleClick("**/###README.md");
+        ctx->Yield(4);
+        IM_CHECK_EQ(fx.state.fileViews.size(), (size_t)1);
+        IM_CHECK(fx.state.fileViews[0].kind == app::FileViewKind::Markdown);
+        const int id = fx.state.fileViews[0].id;
+        const ui::MarkdownViewInfo info = ui::DescribeMarkdownView(fx.ui.fileView(id));
+        IM_CHECK(info.error.empty());
+        IM_CHECK_EQ(info.blocks, (size_t)4);
+
+        // Its own dock node, to the right of the folder view's.
+        const ImGuiDockNode* fileNode = ImGui::DockBuilderGetNode(fx.ui.fileView(id).dockId);
+        const ImGuiDockNode* viewNode = ImGui::DockBuilderGetNode(fx.ui.view(fx.state.active().id).dockId);
+        IM_CHECK(fileNode != nullptr && viewNode != nullptr);
+        if (fileNode && viewNode)
+            {
+            IM_CHECK(fileNode != viewNode);
+            IM_CHECK_GT(fileNode->Pos.x, viewNode->Pos.x);
+            IM_CHECK_EQ(fx.ui.viewerDock, fileNode->ID);
+            }
+
+        // The next file lands in the same node, as a tab.
+        RefActiveView(ctx, fx);
+        ctx->ItemDoubleClick("**/###NOTES.md");
+        ctx->Yield(4);
+        IM_CHECK_EQ(fx.state.fileViews.size(), (size_t)2);
+        IM_CHECK_EQ(fx.ui.fileView(fx.state.fileViews[1].id).dockId, fx.ui.fileView(id).dockId);
+
+        // Find, in the README: two in the text, one in the code block.
+        ctx->SetRef(ImGuiTestRef(ui::FileViewWindowId(id)));
+        ctx->WindowFocus("");
+        ctx->ItemClick("**/###Find");
+        ctx->Yield(2);
+        ctx->KeyCharsAppend("fox");
+        ctx->Yield(2);
+        IM_CHECK_EQ(ui::DescribeMarkdownView(fx.ui.fileView(id)).hits, (size_t)3);
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+        ctx->Yield(2);
+        ctx->SetRef(ImGuiTestRef(ui::FileViewWindowId(fx.state.fileViews.back().id)));
+        ctx->WindowFocus("");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+        ctx->Yield(3);
+        IM_CHECK(fx.state.fileViews.empty());
+        IM_CHECK_EQ(fx.state.tabs.size(), (size_t)1);
+    };
+
+    // A text file opens in the viewer as text: its lines, find, select all
+    // and copy. A file with no extension is offered by the context menu when
+    // it reads as text, and an edit made on disk shows in the open view.
+    t = IM_REGISTER_TEST(e, "explorer", "text_view_opens_finds_copies_reloads");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        fx.state.settings.openTextInApp = true;
+        const char* source = "import os\n\ndef fox():\n\treturn 'Fox'\n# the fox again\n";
+        WriteFile(app::JoinPath(fx.root, "script.py"), source);
+        WriteFile(app::JoinPath(fx.root, "build"), "#!/bin/sh\nmake fox\n");
+        app::Refresh(fx.state.active());
+        ctx->Yield(3);
+        RefActiveView(ctx, fx);
+        ctx->ItemDoubleClick("**/###script.py");
+        ctx->Yield(4);
+        IM_CHECK_EQ(fx.state.fileViews.size(), (size_t)1);
+        IM_CHECK(fx.state.fileViews[0].kind == app::FileViewKind::Text);
+        const int id = fx.state.fileViews[0].id;
+        ui::TextViewInfo info = ui::DescribeTextView(fx.ui.fileView(id));
+        IM_CHECK(info.error.empty());
+        IM_CHECK_EQ(info.lines, (size_t)5);
+        IM_CHECK_STR_EQ(info.encoding.c_str(), "UTF-8");
+
+        // Find, case ignored: three.
+        ctx->SetRef(ImGuiTestRef(ui::FileViewWindowId(id)));
+        ctx->WindowFocus("");
+        ctx->ItemClick("**/###Find");
+        ctx->Yield(2);
+        ctx->KeyCharsAppend("fox");
+        ctx->Yield(2);
+        IM_CHECK_EQ(ui::DescribeTextView(fx.ui.fileView(id)).hits, (size_t)3);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_EQ(ui::DescribeTextView(fx.ui.fileView(id)).hits, (size_t)0);
+
+        // Select all and copy: the file's text, its last line break aside.
+        ctx->WindowFocus("");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->Yield(2);
+        const std::string all = std::string(source).substr(0, std::strlen(source) - 1);
+        IM_CHECK_STR_EQ(ui::DescribeTextView(fx.ui.fileView(id)).selected.c_str(), all.c_str());
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(ImGui::GetClipboardText(), all.c_str());
+
+        // Changed on disk: the view reads it again. That is checked in real
+        // time, which the engine's frames outrun. Up to five seconds.
+        WriteFile(app::JoinPath(fx.root, "script.py"), "one\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+        for (int i = 0; i < 1000 && ui::DescribeTextView(fx.ui.fileView(id)).lines != 7; ++i)
+            {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            ctx->Yield();
+            }
+        IM_CHECK_EQ(ui::DescribeTextView(fx.ui.fileView(id)).lines, (size_t)7);
+
+        // No extension: the context menu offers it, and it opens as text.
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###build", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("View in Davesplorer");
+        ctx->Yield(4);
+        IM_CHECK_EQ(fx.state.fileViews.size(), (size_t)2);
+        IM_CHECK(fx.state.fileViews[1].kind == app::FileViewKind::Text);
+        IM_CHECK_EQ(ui::DescribeTextView(fx.ui.fileView(fx.state.fileViews[1].id)).lines, (size_t)2);
+
+        for (int n = 0; n < 2; ++n)
+            {
+            ctx->SetRef(ImGuiTestRef(ui::FileViewWindowId(fx.state.fileViews.back().id)));
+            ctx->WindowFocus("");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+            ctx->Yield(3);
+            }
+        IM_CHECK(fx.state.fileViews.empty());
+    };
+
+    // Folder sizes: blank while off; View > Folder sizes measures the
+    // folder on the worker; right-click > Calculate size does the same with
+    // the toggle off.
+    t = IM_REGISTER_TEST(e, "explorer", "folder_sizes_toggle_and_calculate");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        app::foldersize::Shutdown();   // nothing remembered from an earlier test
+        fx.state.settings.showFolderSizes = false;
+        GoToScratch(ctx, fx);
+        RefActiveView(ctx, fx);
+        auto sub = [&]() {
+            const app::Tab& tab = fx.state.active();
+            for (size_t i = 0; i < tab.entries.size(); ++i)
+                if (tab.entries[i].name == "sub") return (int)i;
+            return -1;
+        };
+        auto subState = [&]() {
+            const app::Tab& tab = fx.state.active();
+            const int i = sub();
+            if (i < 0 || (size_t)i >= tab.sizeState.size()) return app::foldersize::State::None;
+            return (app::foldersize::State)(tab.sizeState[(size_t)i] & ~app::foldersize::kPartialBit);
+        };
+        IM_CHECK(subState() == app::foldersize::State::None);
+        IM_CHECK(!app::foldersize::Busy(fx.state.active().id));
+
+        ctx->SetRef(ui::kHostWindow);
+        ctx->MenuClick("View/Folder sizes");
+        IM_CHECK(fx.state.settings.showFolderSizes);
+        for (int i = 0; i < 600 && subState() != app::foldersize::State::Done; ++i) ctx->Yield();
+        IM_CHECK(subState() == app::foldersize::State::Done);
+        IM_CHECK_EQ(fx.state.active().entries[(size_t)sub()].size, (uint64_t)9);   // inner.txt and leaf.txt
+
+        ctx->SetRef(ui::kHostWindow);
+        ctx->MenuClick("View/Folder sizes");
+        IM_CHECK(!fx.state.settings.showFolderSizes);
+        app::foldersize::Shutdown();
+        fx.state.active().sizesVersion = 0;
+        ctx->Yield(2);
+        IM_CHECK(subState() == app::foldersize::State::None);
+
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###sub", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("Calculate size");
+        for (int i = 0; i < 600 && subState() != app::foldersize::State::Done; ++i) ctx->Yield();
+        IM_CHECK(subState() == app::foldersize::State::Done);
+        IM_CHECK_EQ(fx.state.active().entries[(size_t)sub()].size, (uint64_t)9);
+        app::foldersize::Shutdown();
+    };
+
+    // A PDF opens in the viewer, its pages render on the worker thread and
+    // reach the screen, Next page moves on, and find counts the matches on
+    // both pages.
+    t = IM_REGISTER_TEST(e, "explorer", "pdf_view_renders_steps_and_finds");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        WriteFile(app::JoinPath(fx.root, "doc.pdf"), testpdf::Make().c_str());
+        app::Refresh(fx.state.active());
+        ctx->Yield(3);
+        RefActiveView(ctx, fx);
+        ctx->ItemDoubleClick("**/###doc.pdf");
+        ctx->Yield(4);
+        IM_CHECK_EQ(fx.state.fileViews.size(), (size_t)1);
+        IM_CHECK(fx.state.fileViews[0].kind == app::FileViewKind::Pdf);
+        const int id = fx.state.fileViews[0].id;
+        IM_CHECK_EQ(ui::DescribePdfView(fx.ui.fileView(id)).pages, 2);
+        // Rendering happens on another thread, in real time; the test
+        // engine's frames do not wait for it. Up to five seconds.
+        for (int i = 0; i < 1000 && ui::DescribePdfView(fx.ui.fileView(id)).texturesReady == 0; ++i)
+            {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            ctx->Yield();
+            }
+        IM_CHECK_GT(ui::DescribePdfView(fx.ui.fileView(id)).texturesReady, 0);
+
+        ctx->SetRef(ImGuiTestRef(ui::FileViewWindowId(id)));
+        ctx->ItemClick("**/###FitPage");
+        ctx->Yield(2);
+        ctx->ItemClick("**/###NextPage");
+        ctx->Yield(4);
+        IM_CHECK_EQ(ui::DescribePdfView(fx.ui.fileView(id)).currentPage, 1);
+
+        ctx->ItemClick("**/###Find");
+        ctx->Yield(2);
+        ctx->KeyCharsAppend("fox");
+        for (int i = 0; i < 100 && ui::DescribePdfView(fx.ui.fileView(id)).hits < 2; ++i) ctx->Yield();
+        IM_CHECK_EQ(ui::DescribePdfView(fx.ui.fileView(id)).hits, 2);
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+        ctx->Yield(3);
+        IM_CHECK(fx.state.fileViews.empty());
+    };
+
+    // Not a PDF at all: the viewer says so instead of showing pages.
+    t = IM_REGISTER_TEST(e, "explorer", "pdf_view_bad_file_shows_error");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        WriteFile(app::JoinPath(fx.root, "broken.pdf"), "this is not a PDF");
+        app::Refresh(fx.state.active());
+        ctx->Yield(3);
+        RefActiveView(ctx, fx);
+        ctx->ItemDoubleClick("**/###broken.pdf");
+        ctx->Yield(4);
+        IM_CHECK_EQ(fx.state.fileViews.size(), (size_t)1);
+        const ui::PdfViewInfo info = ui::DescribePdfView(fx.ui.fileView(fx.state.fileViews[0].id));
+        IM_CHECK_EQ(info.pages, 0);
+        IM_CHECK(!info.error.empty());
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+        ctx->Yield(3);
+        IM_CHECK(fx.state.fileViews.empty());
+    };
+
 #ifdef __linux__
     // A program in the folder: the context menu offers Run for it and not
     // for a text file, and running it starts it in the folder it lives in.
@@ -1031,12 +1438,727 @@ void RegisterTests(ImGuiTestEngine* e)
         IM_CHECK(platform::PathExists(marker));
         IM_CHECK(fx.ui.dialogMessage.empty());
     };
+
+#ifdef __linux__
+    t = IM_REGISTER_TEST(e, "explorer", "programs_view_lists_and_opens_folder");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        // A compiled program two folders down, and a script that is not one.
+        const std::string deeper = app::JoinPath(app::JoinPath(fx.root, "sub"), "deeper");
+        const std::string tool = app::JoinPath(deeper, "tool");
+        std::filesystem::copy_file("/usr/bin/true", tool);
+        std::filesystem::permissions(tool, std::filesystem::perms::owner_all);
+        const std::string script = app::JoinPath(deeper, "helper.sh");
+        WriteFile(script, "#!/bin/sh\n");
+        std::filesystem::permissions(script, std::filesystem::perms::owner_exec, std::filesystem::perm_options::add);
+
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###sub", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("Show programs under here");
+        ctx->Yield(2);
+        IM_CHECK_EQ(fx.state.programViews.size(), (size_t)1);
+        for (int i = 0; i < 600 && fx.state.programViews[0].scanning; ++i) ctx->Yield();
+        const app::ProgramsView& view = fx.state.programViews[0];
+        IM_CHECK(!view.scanning);
+        IM_CHECK_EQ(view.programs.size(), (size_t)1);
+        IM_CHECK_STR_EQ(view.programs[0].project.c_str(), "deeper");
+        ctx->Yield(2);
+
+        // Its own window, with the program's row in it.
+        const ImGuiTestRef win(ui::ProgramsWindowId(view.id));
+        IM_CHECK(ctx->WindowInfo(win).Window != nullptr);
+        ctx->SetRef(win);
+        IM_CHECK(ctx->ItemExists("**/###deeper|tool"));
+
+        // The folder holding it closes and opens with a click, and the
+        // toolbar closes and opens every folder.
+        IM_CHECK(ctx->ItemExists("**/###folder|deeper"));
+        ctx->ItemClick("**/###folder|deeper");
+        ctx->Yield(2);
+        IM_CHECK(!ctx->ItemExists("**/###deeper|tool"));
+        ctx->ItemClick("**/###folder|deeper");
+        ctx->Yield(2);
+        IM_CHECK(ctx->ItemExists("**/###deeper|tool"));
+        ctx->ItemClick("CollapseAll");
+        ctx->Yield(2);
+        IM_CHECK(ctx->ItemExists("**/###folder|deeper"));
+        IM_CHECK(!ctx->ItemExists("**/###deeper|tool"));
+        ctx->ItemClick("ExpandAll");
+        ctx->Yield(2);
+        IM_CHECK(ctx->ItemExists("**/###deeper|tool"));
+
+        // The same two from the window's tab.
+        ImGuiWindow* programsWin = ctx->WindowInfo(win).Window;
+        IM_CHECK(programsWin != nullptr && programsWin->TabId != 0);
+        ctx->ItemClick(ImGuiTestRef(programsWin->TabId), ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("Collapse all");
+        ctx->Yield(2);
+        ctx->SetRef(win);
+        IM_CHECK(!ctx->ItemExists("**/###deeper|tool"));
+        ctx->ItemClick(ImGuiTestRef(programsWin->TabId), ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("Expand all");
+        ctx->Yield(2);
+        ctx->SetRef(win);
+        IM_CHECK(ctx->ItemExists("**/###deeper|tool"));
+
+        // A search with no match empties it; one on the path finds it.
+        ctx->ItemInputValue("##filter", "nothing-like-this");
+        ctx->Yield(2);
+        IM_CHECK(!ctx->ItemExists("**/###deeper|tool"));
+        ctx->ItemInputValue("##filter", "DEEPER");
+        ctx->Yield(2);
+        IM_CHECK(ctx->ItemExists("**/###deeper|tool"));
+
+        // Open containing folder: a view on deeper, the program selected.
+        ctx->ItemClick("**/###deeper|tool", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("Open containing folder");
+        ctx->Yield(4);
+        IM_CHECK_EQ(fx.state.tabs.size(), (size_t)2);
+        const app::Tab& opened = fx.state.tabs[1];
+        IM_CHECK_STR_EQ(opened.path.c_str(), deeper.c_str());
+        bool toolSelected = false;
+        for (size_t i = 0; i < opened.entries.size(); ++i)
+            if (opened.entries[i].name == "tool") toolSelected = opened.selected[i] != 0;
+        IM_CHECK(toolSelected);
+
+        // Closed with its window, the walk forgotten.
+        ui::CloseProgramsView(fx.state, fx.ui, view.id);
+        ctx->Yield(2);
+        IM_CHECK(fx.state.programViews.empty());
+    };
+#endif
+
+    // The dash: pinning a program from the context menu, and the entry
+    // turning into its own way back out. Runs only against the isolated
+    // GSettings backend ctest provides, never a real desktop's dash.
+    t = IM_REGISTER_TEST(e, "explorer", "pin_program_to_dash");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        const char* backend = std::getenv("GSETTINGS_BACKEND");
+        if (!backend || std::string(backend) != "memory" || !platform::CanPinApplications())
+            {
+            ctx->LogWarning("skipped: needs GSETTINGS_BACKEND=memory and a writable favorite-apps");
+            return;
+            }
+        GoToScratch(ctx, fx);
+        const std::string program = app::JoinPath(fx.root, "pinnable");
+        WriteFile(program, "#!/bin/sh\n:\n");
+        std::filesystem::permissions(program, std::filesystem::perms::owner_exec,
+                                     std::filesystem::perm_options::add);
+        app::Refresh(fx.state.active());
+        ctx->Yield(3);
+
+        // A text file is not an application, so there is nothing to pin.
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###alpha.txt", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        IM_CHECK((ctx->ItemInfo("Pin to dash").ItemFlags & ImGuiItemFlags_Disabled) != 0);
+        ctx->PopupCloseAll();
+        ctx->Yield(2);
+
+        // The program is offered the pin, and taking it reaches the dash.
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###pinnable", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        IM_CHECK((ctx->ItemInfo("Pin to dash").ItemFlags & ImGuiItemFlags_Disabled) == 0);
+        ctx->ItemClick("Pin to dash");
+        ctx->Yield(2);
+        IM_CHECK(platform::IsPinned(program));
+        IM_CHECK(fx.ui.dialogMessage.empty());
+
+        // Reopened, the one entry now says the opposite and undoes it.
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###pinnable", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        IM_CHECK(!ctx->ItemExists("Pin to dash"));
+        ctx->ItemClick("Unpin from dash");
+        ctx->Yield(2);
+        IM_CHECK(!platform::IsPinned(program));
+        IM_CHECK(fx.ui.dialogMessage.empty());
+    };
 #endif
 
     // The thumbnails view: the same items as a grid, a real thumbnail for
     // an image (decoded on the worker thread), click selects, arrows move
     // within a row, double-click on a folder navigates, and the choice is
     // remembered as the default for new views.
+    // Pinning a view from its tab's context menu, including a tab that is
+    // not the one in front, and the menu entry turning into its way back.
+    t = IM_REGISTER_TEST(e, "explorer", "pin_view_from_tab_menu");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        const int firstId = fx.state.active().id;
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_T);
+        ctx->Yield(3);
+        IM_CHECK_EQ(fx.state.tabs.size(), (size_t)2);
+        ImGuiWindow* first = ViewWindow(ctx, firstId);
+        IM_CHECK(first != nullptr && !first->DockTabIsVisible);   // behind the new view
+
+        ctx->ItemClick(ImGuiTestRef(first->TabId), ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        IM_CHECK(ctx->ItemInfo("Pin", ImGuiTestOpFlags_NoError).ID != 0);
+        ctx->ItemClick("Pin");
+        ctx->Yield(2);
+        const int firstIndex = TabIndexOf(fx, firstId);
+        IM_CHECK(fx.state.tabs[(size_t)firstIndex].pinned);
+        IM_CHECK(!fx.state.tabs[(size_t)(1 - firstIndex)].pinned);
+        // The tab says so, and the pin is already in the settings file.
+        IM_CHECK(std::string(ViewWindow(ctx, firstId)->Name).rfind(ICON_MD_PUSH_PIN, 0) == 0);
+        app::Settings onDisk;
+        IM_CHECK(app::LoadSettings(fx.state.settingsFile, onDisk));
+        IM_CHECK_EQ(onDisk.pinnedViews.size(), (size_t)1);
+        IM_CHECK_EQ(onDisk.pinnedViews[0].id, firstId);
+        IM_CHECK_STR_EQ(onDisk.pinnedViews[0].path.c_str(), fx.root.c_str());
+
+        ctx->ItemClick(ImGuiTestRef(ViewWindow(ctx, firstId)->TabId), ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        IM_CHECK(ctx->ItemInfo("Pin", ImGuiTestOpFlags_NoError).ID == 0);
+        ctx->ItemClick("Remove pin");
+        ctx->Yield(2);
+        IM_CHECK(!fx.state.tabs[(size_t)TabIndexOf(fx, firstId)].pinned);
+        IM_CHECK(std::string(ViewWindow(ctx, firstId)->Name).rfind(ICON_MD_PUSH_PIN, 0) != 0);
+        IM_CHECK(app::LoadSettings(fx.state.settingsFile, onDisk = app::Settings{}));
+        IM_CHECK(onDisk.pinnedViews.empty());
+    };
+
+    // A saved layout brings back the views (pins included), the splits, and
+    // which tab each stack showed in front; Recent layouts reopens it.
+    t = IM_REGISTER_TEST(e, "explorer", "layout_save_and_open");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        fx.state.settings.recentLayouts.clear();
+        fx.state.currentLayout.clear();
+        const std::string sub = app::JoinPath(fx.root, "sub");
+        const std::string file = app::JoinPath(fx.exeDir, "work.dslayout");
+
+        // Left: two views stacked as tabs, the first pinned and in front.
+        // Right: a split-off view in the subfolder, in thumbnails.
+        const int aId = fx.state.active().id;
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_T);
+        ctx->Yield(3);
+        const int bId = fx.state.active().id;
+        app::SetPinned(fx.state, TabIndexOf(fx, aId), true);
+        fx.ui.view(aId).wantFocus = true;
+        ctx->Yield(3);
+        IM_CHECK_EQ(fx.state.active().id, aId);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_RightArrow);
+        ctx->Yield(4);
+        IM_CHECK_EQ(fx.state.tabs.size(), (size_t)3);
+        const int cId = fx.state.active().id;
+        std::string error;
+        app::NavigateTo(fx.state.active(), sub, error);
+        fx.state.active().viewMode = app::ViewMode::Thumbnails;
+        ctx->Yield(3);
+        IM_CHECK(ViewWindow(ctx, aId)->DockTabIsVisible && !ViewWindow(ctx, bId)->DockTabIsVisible);
+
+        // File > Save layout as... asks the host for a file dialog; the
+        // harness has none, so the chosen file is handed over directly.
+        ctx->SetRef(ui::kHostWindow);
+        ctx->MenuClick("File/Save layout as...");
+        ctx->Yield();
+        IM_CHECK(fx.ui.fileDialogRequest == ui::FileDialog::SaveLayout);
+        fx.ui.fileDialogRequest = ui::FileDialog::None;
+        fx.ui.layoutToSave = file;
+        ctx->Yield(2);
+        IM_CHECK(platform::PathExists(file));
+        IM_CHECK_STR_EQ(fx.state.currentLayout.c_str(), file.c_str());
+        IM_CHECK_EQ(fx.state.settings.recentLayouts.size(), (size_t)1);
+        app::Layout saved;
+        IM_CHECK(app::LoadLayoutFile(file, saved, error));
+        IM_CHECK_EQ(saved.views.size(), (size_t)3);
+
+        // Wreck it: one view left, unpinned, somewhere else.
+        app::SetPinned(fx.state, TabIndexOf(fx, aId), false);
+        fx.ui.view(cId).wantFocus = true;
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+        ctx->Yield(2);
+        fx.ui.view(bId).wantFocus = true;
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+        ctx->Yield(3);
+        IM_CHECK_EQ(fx.state.tabs.size(), (size_t)1);
+        app::NavigateTo(fx.state.active(), "", error);
+
+        ctx->SetRef(ui::kHostWindow);
+        ctx->MenuClick("File/Recent layouts/###recent0");
+        ctx->Yield(4);
+        IM_CHECK_EQ(fx.state.tabs.size(), (size_t)3);
+        const app::Tab& a = fx.state.tabs[0];
+        const app::Tab& b = fx.state.tabs[1];
+        const app::Tab& c = fx.state.tabs[2];
+        IM_CHECK(a.pinned && !b.pinned && !c.pinned);
+        IM_CHECK_STR_EQ(a.path.c_str(), fx.root.c_str());
+        IM_CHECK_STR_EQ(c.path.c_str(), sub.c_str());
+        IM_CHECK(c.viewMode == app::ViewMode::Thumbnails);
+        IM_CHECK_EQ(fx.state.active().id, c.id);   // focus was on the split-off view
+        ImGuiWindow* aWin = ViewWindow(ctx, a.id);
+        ImGuiWindow* bWin = ViewWindow(ctx, b.id);
+        ImGuiWindow* cWin = ViewWindow(ctx, c.id);
+        IM_CHECK(aWin && bWin && cWin);
+        IM_CHECK(aWin->DockNode != nullptr && aWin->DockNode == bWin->DockNode);
+        IM_CHECK(cWin->DockNode != nullptr && cWin->DockNode != aWin->DockNode);
+        IM_CHECK(cWin->Pos.x > aWin->Pos.x);
+        IM_CHECK(aWin->DockTabIsVisible && !bWin->DockTabIsVisible);
+        ImGuiWindow* nav = ctx->WindowInfo(ImGuiTestRef(ImHashStr(ui::kNavWindow))).Window;
+        IM_CHECK(nav && nav->DockNode != nullptr && nav->Pos.x < aWin->Pos.x);
+
+        // Save layout writes the open layout again, without asking.
+        app::SetPinned(fx.state, 1, true);
+        ctx->MenuClick("File/Save layout");
+        ctx->Yield(2);
+        IM_CHECK(fx.ui.fileDialogRequest == ui::FileDialog::None);
+        IM_CHECK(app::LoadLayoutFile(file, saved, error));
+        IM_CHECK(saved.views[1].pinned);
+
+        // A layout that has gone away: an error, and off the recent list.
+        platform::DeletePermanently({ file }, error);
+        ctx->MenuClick("File/Recent layouts/###recent0");
+        ctx->Yield(2);
+        IM_CHECK(ImGui::GetTopMostPopupModal() != nullptr);
+        IM_CHECK(fx.state.settings.recentLayouts.empty());
+        IM_CHECK_EQ(fx.state.tabs.size(), (size_t)3);   // the views are untouched
+        ctx->SetRef("//Error");
+        ctx->ItemClick("OK");
+        ctx->Yield();
+        for (app::Tab& tab : fx.state.tabs) tab.pinned = false;
+        app::SaveAppState(fx.state);
+    };
+
+    // Open git remote: greyed out outside a repository, one item for one
+    // remote, a submenu naming each for several. Nothing is clicked, so no
+    // browser opens.
+    t = IM_REGISTER_TEST(e, "explorer", "open_git_remote_menu");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###alpha.txt", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        IM_CHECK((ctx->ItemInfo("Open git remote").ItemFlags & ImGuiItemFlags_Disabled) != 0);
+        ctx->PopupCloseAll();
+        ctx->Yield(2);
+
+        std::string error;
+        const std::string gitDir = app::JoinPath(fx.root, ".git");
+        platform::CreateFolder(gitDir, error);
+        WriteFile(app::JoinPath(gitDir, "config"), "[remote \"origin\"]\n\turl = git@github.com:me/scratch.git\n");
+        // A folder row asks about the repository it is in, found upwards.
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###sub", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        IM_CHECK((ctx->ItemInfo("Open git remote").ItemFlags & ImGuiItemFlags_Disabled) == 0);
+        IM_CHECK_EQ(fx.ui.gitRemotes.size(), (size_t)1);
+        IM_CHECK_STR_EQ(fx.ui.gitRemotes[0].webUrl.c_str(), "https://github.com/me/scratch");
+        ctx->PopupCloseAll();
+        ctx->Yield(2);
+
+        WriteFile(app::JoinPath(gitDir, "config"),
+                  "[remote \"origin\"]\n\turl = https://github.com/up/scratch\n"
+                  "[remote \"fork\"]\n\turl = git@github.com:me/scratch.git\n"
+                  "[remote \"disk\"]\n\turl = /srv/scratch.git\n");
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###alpha.txt", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("Open git remote");   // opens the submenu
+        ctx->Yield(2);
+        // The submenu is its own popup window, the topmost one open.
+        ImGuiContext& g = *ctx->UiContext;
+        IM_CHECK(g.OpenPopupStack.Size >= 2);
+        ctx->SetRef(g.OpenPopupStack.back().Window);
+        IM_CHECK((ctx->ItemInfo("###remote0").ItemFlags & ImGuiItemFlags_Disabled) == 0);
+        IM_CHECK((ctx->ItemInfo("###remote1").ItemFlags & ImGuiItemFlags_Disabled) == 0);
+        IM_CHECK((ctx->ItemInfo("###remote2").ItemFlags & ImGuiItemFlags_Disabled) != 0);   // a local path has no page
+        IM_CHECK_STR_EQ(fx.ui.gitRemotes[1].name.c_str(), "fork");
+        ctx->PopupCloseAll();
+        ctx->Yield(2);
+    };
+
+#ifdef __linux__
+    // Extracting: the menu offers it for archives only, and Extract to
+    // "name/" unpacks in the background into a folder, recorded for Undo.
+    t = IM_REGISTER_TEST(e, "explorer", "extract_archive_from_context_menu");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        IM_CHECK(testarchive::Write(app::JoinPath(fx.root, "bundle.zip"), "zip", nullptr,
+                                    { { "one.txt", "1" }, { "two.txt", "2" } }));
+        app::Refresh(fx.state.active());
+        ctx->Yield(3);
+
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###alpha.txt", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        IM_CHECK(!ctx->ItemExists("Extract here"));
+        ctx->PopupCloseAll();
+        ctx->Yield(2);
+
+        RefActiveView(ctx, fx);
+        ctx->ItemClick("**/###bundle.zip", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        IM_CHECK(ctx->ItemExists("Extract here"));
+        IM_CHECK(ctx->ItemExists("Extract to..."));
+        IM_CHECK_STR_EQ(ui::ExtractToFolderLabel({ "bundle.zip" }).c_str(), "Extract to \"bundle/\"");
+        ctx->ItemClick("###extractown");
+        const std::string unpacked = app::JoinPath(fx.root, "bundle/two.txt");
+        for (int i = 0; i < 300 && !(platform::PathExists(unpacked) && fx.state.undoHistory.size() == 1); ++i)
+            {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            ctx->Yield();
+            }
+        IM_CHECK(platform::PathExists(unpacked));
+        IM_CHECK_EQ(fx.state.undoHistory.size(), (size_t)1);
+        IM_CHECK(fx.state.undoHistory.back().kind == app::UndoKind::Extract);
+        ctx->Yield(3);
+        IM_CHECK(ImGui::GetTopMostPopupModal() == nullptr);   // the progress window has gone, and no error came up
+        IM_CHECK(fx.ui.dialogMessage.empty());
+    };
+
+    // Vertical tabs: the pane lists its tabs down the side, "+" adds one
+    // in the same pane and brings it to the front, and choosing an entry
+    // brings that one back.
+    t = IM_REGISTER_TEST(e, "explorer", "vertical_tabs_add_and_switch");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        fx.state.settings.verticalTabs = true;
+        ctx->Yield(5);
+        const int firstId = fx.state.tabs[0].id;
+        ImGuiWindow* first = ViewWindow(ctx, firstId);
+        IM_CHECK(first != nullptr && first->DockNode != nullptr);
+        IM_CHECK(first->DockNode->TabBar == nullptr);   // no row of tabs on top
+
+        ctx->SetRef(ActiveViewRef(fx));
+        ctx->ItemClick("**/" ICON_MD_ADD "##newpanetab");
+        ctx->Yield(5);
+        IM_CHECK_EQ(fx.state.tabs.size(), (size_t)2);
+        const int secondId = fx.state.tabs[1].id;
+        ImGuiWindow* second = ViewWindow(ctx, secondId);
+        IM_CHECK(second != nullptr);
+        IM_CHECK(second->DockNode == first->DockNode);    // same pane
+        IM_CHECK(first->DockNode->Windows[0] == second);  // and in front
+
+        // Back to the first, by its entry in the column.
+        ctx->SetRef(ImGuiTestRef(ui::ViewWindowId(secondId)));
+        const std::string row = "**/##panetab" + std::to_string(first->ID);
+        ctx->ItemClick(ImGuiTestRef(row.c_str()));
+        ctx->Yield(3);
+        IM_CHECK(first->DockNode->Windows[0] == first);
+        IM_CHECK_EQ(fx.state.active().id, firstId);
+
+        // Off again: the pane has its tab bar back.
+        fx.state.settings.verticalTabs = false;
+        ctx->Yield(5);
+        IM_CHECK(first->DockNode != nullptr && first->DockNode->TabBar != nullptr);
+    };
+
+    // A locked tab keeps its folder: opening a subfolder, Up, or a nav pane
+    // click gives a new tab straight after it in the same pane. Lock and
+    // Unlock are on the tab's right-click menu, in either kind of tab.
+    t = IM_REGISTER_TEST(e, "explorer", "locked_tab_opens_new_tabs");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        for (int vertical = 0; vertical < 2; ++vertical)
+            {
+            GoToScratch(ctx, fx);
+            fx.state.settings.verticalTabs = vertical == 1;
+            ctx->Yield(5);
+            const int lockedId = fx.state.active().id;
+            auto tabMenu = [&](const char* item) {
+                ImGuiWindow* w = ViewWindow(ctx, lockedId);
+                if (vertical)
+                    {
+                    ctx->SetRef(ImGuiTestRef(ui::ViewWindowId(fx.state.active().id)));
+                    ctx->ItemClick(ImGuiTestRef(("**/##panetab" + std::to_string(w->ID)).c_str()), ImGuiMouseButton_Right);
+                    }
+                else
+                    {
+                    ctx->ItemClick(ImGuiTestRef(w->TabId), ImGuiMouseButton_Right);
+                    }
+                ctx->Yield(2);
+                ctx->SetRef("//$FOCUSED");
+                ctx->ItemClick(item);
+                ctx->Yield(2);
+            };
+            tabMenu("Lock tab");
+            IM_CHECK(fx.state.tabs[(size_t)TabIndexOf(fx, lockedId)].locked);
+            IM_CHECK(std::string(ViewWindow(ctx, lockedId)->Name).rfind(ICON_MD_LOCK, 0) == 0);
+
+            const std::string sub = app::JoinPath(fx.root, "sub");
+            RefActiveView(ctx, fx);
+            ctx->ItemDoubleClick("**/###sub");
+            ctx->Yield(4);
+            IM_CHECK_EQ(fx.state.tabs.size(), (size_t)2);
+            IM_CHECK_STR_EQ(fx.state.tabs[0].path.c_str(), fx.root.c_str());
+            IM_CHECK_EQ(fx.state.tabs[0].id, lockedId);
+            IM_CHECK_STR_EQ(fx.state.tabs[1].path.c_str(), sub.c_str());
+            IM_CHECK(!fx.state.tabs[1].locked);
+            IM_CHECK_EQ(fx.state.active().id, fx.state.tabs[1].id);
+            IM_CHECK(ViewWindow(ctx, fx.state.tabs[1].id)->DockNode == ViewWindow(ctx, lockedId)->DockNode);
+
+            // The new tab is an ordinary one: it moves on in place.
+            RefActiveView(ctx, fx);
+            ctx->ItemDoubleClick("**/###deeper");
+            ctx->Yield(3);
+            IM_CHECK_EQ(fx.state.tabs.size(), (size_t)2);
+
+            // Up on the locked tab, back in front, lands between the two.
+            fx.ui.view(lockedId).wantFocus = true;
+            ctx->Yield(3);
+            RefActiveView(ctx, fx);
+            ctx->ItemClick("**/###Up");
+            ctx->Yield(4);
+            IM_CHECK_EQ(fx.state.tabs.size(), (size_t)3);
+            IM_CHECK_STR_EQ(fx.state.tabs[0].path.c_str(), fx.root.c_str());
+            IM_CHECK_STR_EQ(fx.state.tabs[1].path.c_str(), app::ParentPath(fx.root).c_str());
+            IM_CHECK_EQ(fx.state.active().id, fx.state.tabs[1].id);
+
+            // Unlocked, it moves again.
+            fx.ui.view(lockedId).wantFocus = true;
+            ctx->Yield(3);
+            tabMenu("Unlock tab");
+            IM_CHECK(!fx.state.tabs[0].locked);
+            RefActiveView(ctx, fx);
+            ctx->ItemDoubleClick("**/###sub");
+            ctx->Yield(3);
+            IM_CHECK_EQ(fx.state.tabs.size(), (size_t)3);
+            IM_CHECK_STR_EQ(fx.state.tabs[0].path.c_str(), sub.c_str());
+            }
+        fx.state.settings.verticalTabs = false;
+    };
+
+    // The row of tabs on top is as tall as a vertical tab, and the view's
+    // contents start below it.
+    t = IM_REGISTER_TEST(e, "explorer", "horizontal_tabs_match_vertical");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        ctx->Yield(3);
+        ImGuiWindow* w = ViewWindow(ctx, fx.state.active().id);
+        IM_CHECK(w != nullptr && w->DockNode != nullptr && w->DockNode->TabBar != nullptr);
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const float scale = style.FontScaleMain * style.FontScaleDpi;
+        const float row = style.FontSizeBase * scale * 1.45f + 12.0f * scale;
+        const float bar = w->DockNode->TabBar->BarRect.GetHeight();
+        IM_CHECK(bar > row - 1.5f && bar < row + 1.5f);
+        IM_CHECK(w->TitleBarHeight > bar - 0.5f && w->TitleBarHeight < bar + 0.5f);
+    };
+
+    // Vertical tabs: closing the Programs window in front of a pane leaves
+    // the folder view showing, not an empty pane.
+    t = IM_REGISTER_TEST(e, "explorer", "vertical_tabs_close_programs_view");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        fx.state.settings.verticalTabs = true;
+        ctx->Yield(5);
+        const int viewId = fx.state.tabs[0].id;
+        ImGuiWindow* view = ViewWindow(ctx, viewId);
+        ui::OpenProgramsView(fx.state, fx.ui, fx.root);
+        ctx->Yield(5);
+        IM_CHECK_EQ(fx.state.programViews.size(), (size_t)1);
+        ImGuiWindow* programs = ctx->WindowInfo(ImGuiTestRef(ui::ProgramsWindowId(fx.state.programViews[0].id))).Window;
+        IM_CHECK(programs != nullptr && programs->DockNode == view->DockNode);
+        IM_CHECK(view->DockNode->Windows[0] == programs);
+
+        fx.ui.paneClose.push_back(programs->ID);
+        ctx->Yield(5);
+        IM_CHECK(fx.state.programViews.empty());
+        IM_CHECK(view->DockNode != nullptr);
+        IM_CHECK(view->DockNode->Windows[0] == view);
+        IM_CHECK(view->Active && !view->Hidden);   // drawn, not an empty pane
+
+        fx.state.settings.verticalTabs = false;
+        ctx->Yield(5);
+    };
+
+    // Closing the last window of the main pane, beside another pane of
+    // views, takes the pane away instead of leaving a blank area: once
+    // with the tab row, once with vertical tabs, and with a Programs window
+    // as that last window.
+    t = IM_REGISTER_TEST(e, "explorer", "closing_last_window_collapses_pane");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        for (int vertical = 0; vertical < 2; ++vertical)
+            {
+            GoToScratch(ctx, fx);
+            fx.state.settings.verticalTabs = vertical == 1;
+            ctx->Yield(3);
+            const int leftId = fx.state.active().id;
+            ctx->SetRef(ui::kHostWindow);
+            ctx->MenuClick("View/Split view right");
+            ctx->Yield(4);
+            IM_CHECK_EQ(fx.state.tabs.size(), (size_t)2);
+            const int rightId = fx.state.tabs[1].id;
+            ImGuiWindow* leftWin = ViewWindow(ctx, leftId);
+            ImGuiWindow* rightWin = ViewWindow(ctx, rightId);
+            IM_CHECK(leftWin->DockNode != rightWin->DockNode);
+
+            // The main pane ends up holding only a Programs window.
+            fx.ui.view(leftId).wantFocus = true;
+            ctx->Yield(2);
+            ui::OpenProgramsView(fx.state, fx.ui, fx.root);
+            ctx->Yield(4);
+            ImGuiWindow* programs = ctx->WindowInfo(ImGuiTestRef(ui::ProgramsWindowId(fx.state.programViews[0].id))).Window;
+            IM_CHECK(programs->DockNode == leftWin->DockNode);
+            fx.ui.paneClose.push_back(leftWin->ID);
+            ctx->Yield(4);
+            IM_CHECK_EQ(fx.state.tabs.size(), (size_t)1);
+            fx.ui.paneClose.push_back(programs->ID);
+            ctx->Yield(6);
+
+            // One pane left, the right view's, filling the space.
+            ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(fx.ui.dockspaceId);
+            IM_CHECK(central != nullptr);
+            IM_CHECK(central->Windows.Size > 0);
+            IM_CHECK(rightWin->DockNode == central);
+            IM_CHECK(rightWin->Active && !rightWin->Hidden);
+            }
+        fx.state.settings.verticalTabs = false;
+        ctx->Yield(3);
+    };
+
+    // Font family and text size, as the Settings window sets them.
+    t = IM_REGISTER_TEST(e, "explorer", "font_family_and_size_apply");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK(!ui::fonts::Families().empty());
+        IM_CHECK_STR_EQ(ui::fonts::Families()[0].c_str(), ui::fonts::kDefaultFamily);
+        ImFont* openSans = ui::fonts::Ui();
+        ui::fonts::Apply(ui::fonts::kDefaultFamily, 24.0f);
+        ctx->Yield(2);
+        IM_CHECK_EQ(ImGui::GetStyle().FontSizeBase, 24.0f);
+        IM_CHECK_EQ(ImGui::GetIO().FontDefault, openSans);
+        ui::fonts::Apply("Fira Code", 24.0f);   // bundled, so always there
+        ctx->Yield(2);
+        IM_CHECK(ImGui::GetIO().FontDefault == ui::fonts::Mono());
+        ui::fonts::Apply("No Such Font", 99.0f);   // unknown: Open Sans, clamped size
+        ctx->Yield(2);
+        IM_CHECK(ImGui::GetIO().FontDefault == openSans);
+        IM_CHECK_EQ(ImGui::GetStyle().FontSizeBase, ui::fonts::kMaxSize);
+        ui::fonts::Apply(ui::fonts::kDefaultFamily, ui::fonts::kDefaultSize);
+        ctx->Yield(2);
+    };
+
+    // The session: two panes, the right one with two tabs and the first of
+    // them in front, written out and brought back as a next start would.
+    t = IM_REGISTER_TEST(e, "explorer", "session_saved_and_restored");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        fx.state.settings.verticalTabs = true;
+        ctx->Yield(3);
+        ctx->SetRef(ui::kHostWindow);
+        ctx->MenuClick("View/Split view right");
+        ctx->Yield(4);
+        IM_CHECK_EQ(fx.state.tabs.size(), (size_t)2);
+        const int rightId = fx.state.tabs[1].id;
+        ImGuiWindow* rightWin = ViewWindow(ctx, rightId);
+        ui::OpenView(fx.state, fx.ui, app::JoinPath(fx.root, "sub"), rightWin->DockNode->ID);
+        ctx->Yield(5);
+        IM_CHECK_EQ(fx.state.tabs.size(), (size_t)3);
+        fx.ui.view(rightId).wantFocus = true;
+        ctx->Yield(4);
+        IM_CHECK(rightWin->DockNode->Windows[0] == rightWin);
+
+        std::string error;
+        platform::DeletePermanently({ fx.state.sessionFile }, error);
+        IM_CHECK(ui::SaveSessionIfChanged(fx.state, fx.ui, true));
+        IM_CHECK(platform::PathExists(fx.state.sessionFile));
+        IM_CHECK(!ui::SaveSessionIfChanged(fx.state, fx.ui, true));   // unchanged: not written again
+
+        // Next start: whatever is open gives way to the session.
+        GoToScratch(ctx, fx);
+        fx.state.settings.verticalTabs = true;
+        fx.ui.sessionToRestore = fx.state.sessionFile;
+        ctx->Yield(8);
+        IM_CHECK_EQ(fx.state.tabs.size(), (size_t)3);
+        IM_CHECK_STR_EQ(app::PathName(fx.state.tabs[2].path).c_str(), "sub");
+        ImGuiWindow* left = ViewWindow(ctx, fx.state.tabs[0].id);
+        ImGuiWindow* right = ViewWindow(ctx, fx.state.tabs[1].id);
+        ImGuiWindow* sub = ViewWindow(ctx, fx.state.tabs[2].id);
+        IM_CHECK(left->DockNode != nullptr && right->DockNode != nullptr);
+        IM_CHECK(left->DockNode != right->DockNode);
+        IM_CHECK(sub->DockNode == right->DockNode);
+        IM_CHECK(right->DockNode->Windows[0] == right);   // the tab that was in front still is
+        IM_CHECK(right->Pos.x > left->Pos.x);
+
+        fx.state.settings.verticalTabs = false;
+        platform::DeletePermanently({ fx.state.sessionFile }, error);
+        ctx->Yield(3);
+    };
+
+    // A pane holding only a viewer is left out of a layout rather than
+    // coming back empty.
+    t = IM_REGISTER_TEST(e, "explorer", "layout_leaves_out_viewer_panes");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        ui::OpenFileView(fx.state, fx.ui, app::JoinPath(fx.root, "beta.md"));
+        ctx->Yield(8);
+        IM_CHECK_EQ(fx.state.fileViews.size(), (size_t)1);
+        const app::Layout layout = ui::CaptureLayout(fx.state, fx.ui);
+        std::function<bool(const app::LayoutNode&)> allFilled = [&](const app::LayoutNode& n) {
+            if (n.split == app::LayoutSplit::None) return n.nav || !n.views.empty();
+            for (const app::LayoutNode& c : n.children)
+                if (!allFilled(c)) return false;
+            return true;
+        };
+        IM_CHECK(allFilled(layout.root));
+        IM_CHECK_EQ(layout.views.size(), (size_t)1);
+        fx.state.fileViews.clear();
+        ctx->Yield(3);
+    };
+
+    // Double-click asks; Extract here unpacks beside the archive.
+    t = IM_REGISTER_TEST(e, "explorer", "extract_archive_double_click_asks");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Fixture& fx = *g_fx;
+        GoToScratch(ctx, fx);
+        fx.state.settings.archiveDoubleClick = app::ArchiveDoubleClick::Ask;
+        IM_CHECK(testarchive::Write(app::JoinPath(fx.root, "pack.tar.gz"), "gnutar", "gzip", { { "inner.txt", "in" } }));
+        app::Refresh(fx.state.active());
+        ctx->Yield(3);
+
+        RefActiveView(ctx, fx);
+        ctx->ItemDoubleClick("**/###pack.tar.gz");
+        ctx->Yield(2);
+        IM_CHECK(fx.ui.dialog == ui::Dialog::ExtractChoice);
+        ctx->SetRef("//Extract");
+        ctx->ItemClick("Extract here");
+        const std::string unpacked = app::JoinPath(fx.root, "inner.txt");
+        for (int i = 0; i < 300 && !(platform::PathExists(unpacked) && fx.state.undoHistory.size() == 1); ++i)
+            {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            ctx->Yield();
+            }
+        IM_CHECK(platform::PathExists(unpacked));
+        IM_CHECK(fx.state.settings.archiveDoubleClick == app::ArchiveDoubleClick::Ask);   // not remembered unless asked
+        ctx->Yield(3);
+        IM_CHECK(ImGui::GetTopMostPopupModal() == nullptr);
+    };
+#endif
+
     t = IM_REGISTER_TEST(e, "explorer", "thumbnails_view_grid");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         Fixture& fx = *g_fx;
@@ -1167,7 +2289,7 @@ void RegisterTests(ImGuiTestEngine* e)
         ctx->ItemClick("**/###sub|deeper|leaf.txt");
         ctx->Yield();
         std::string error;
-        IM_CHECK(app::RenameEntry(fx.state.active(), fx.state.active().focused, "renamed.txt", error));
+        IM_CHECK(app::RenameEntry(fx.state, fx.state.active(), fx.state.active().focused, "renamed.txt", error));
         ctx->Yield(3);
         IM_CHECK(platform::PathExists(app::JoinPath(app::JoinPath(app::JoinPath(fx.root, "sub"), "deeper"), "renamed.txt")));
         IM_CHECK(!platform::PathExists(app::JoinPath(fx.root, "renamed.txt")));
@@ -1284,6 +2406,9 @@ int main(int argc, char** argv)
         }
 
     app::treescan::Shutdown();
+    app::foldersize::Shutdown();
+    app::programscan::Shutdown();
+    app::extractjob::Shutdown();
     ui::thumbnails::Shutdown();
     ui::textures::ReleaseAll();
     ImGuiTestEngine_Stop(engine);

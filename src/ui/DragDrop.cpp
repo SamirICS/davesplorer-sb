@@ -88,6 +88,14 @@ void PerformDrop(app::AppState& state, UiState& ui, const std::vector<std::strin
     if (sources.empty()) return;
     std::string error;
     const app::DropAction action = app::DefaultDropAction(sources, dest, ctrl, shift);
+    // A drag lets go easily over the wrong folder, so a move asks first. A
+    // copy leaves the originals alone, and a drop that cannot happen says
+    // why at once.
+    if (action == app::DropAction::Move && app::WouldMove(sources, dest))
+        {
+        StartMove(state, ui, sources, dest, false);
+        return;
+        }
     if (!app::DropPaths(state, sources, dest, action, error)) ShowError(ui, error);
 }
 
@@ -125,7 +133,8 @@ void FileDragSource(app::AppState& state, UiState& ui, app::Tab& tab, int entryI
         }
 
     // Past the window edge the drag belongs to the OS: other programs can
-    // only see it as an OLE drag, which the host starts after this frame.
+    // only see it as the desktop's own drag (OLE, XDND or Wayland), which
+    // the host starts after this frame.
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 m = ImGui::GetIO().MousePos;
     if (ImGui::IsMousePosValid(&m) &&

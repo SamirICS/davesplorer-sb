@@ -8,11 +8,14 @@
 #include "ui/Theme.h"
 #include "ui/Widgets.h"
 
+#include "app/Extract.h"
 #include "app/FileOps.h"
+#include "app/FolderSize.h"
 #include "app/Format.h"
 #include "app/Image.h"
 #include "app/Listing.h"
 #include "app/Navigation.h"
+#include "app/GitRemote.h"
 #include "app/PathUtil.h"
 #include "app/Selection.h"
 #include "platform/FileSystem.h"
@@ -31,30 +34,44 @@ namespace ui
 
 std::string ViewWindowName(const app::AppState& state, const app::Tab& tab)
 {
-    return app::LocationTitle(state, tab.path) + "###view" + std::to_string(tab.id);
+    return std::string(tab.locked ? ICON_MD_LOCK " " : "") + (tab.pinned ? ICON_MD_PUSH_PIN " " : "") + app::LocationTitle(state, tab.path) + "###view" + std::to_string(tab.id);
 }
-
-namespace
-{
-
-void Navigate(UiState& ui, app::Tab& tab, const std::string& path)
-{
-    std::string error;
-    if (!app::NavigateTo(tab, path, error)) ShowError(ui, error);
-}
-
-} // namespace
 
 bool OpenEntryHere(app::AppState& state, UiState& ui, int tabIndex, int entryIndex, std::string& error)
 {
     const app::Tab& tab = state.tabs[(size_t)tabIndex];
     if (entryIndex < 0 || entryIndex >= (int)tab.entries.size()) return false;
     const platform::FileEntry& e = tab.entries[(size_t)entryIndex];
-    if (!e.isDirectory && state.settings.openImagesInApp && app::IsViewableImage(e.extension))
+    if (app::OpensInApp(state.settings, e))
         {
         OpenFileView(state, ui, e.path);
         return true;
         }
+    if (e.isDirectory)
+        {
+        NavigateView(ui, state.tabs[(size_t)tabIndex], e.path);
+        return true;
+        }
+#ifdef __linux__
+    if (!e.isDirectory && app::IsArchiveName(e.name))
+        switch (state.settings.archiveDoubleClick)
+            {
+            case app::ArchiveDoubleClick::Ask:
+                // Enter on several archives asks once about all of them.
+                if (!(ui.dialogRequested && ui.dialog == Dialog::ExtractChoice)) ui.extractArchives.clear();
+                ui.extractArchives.push_back(e.path);
+                RequestDialog(ui, Dialog::ExtractChoice);
+                return true;
+            case app::ArchiveDoubleClick::ExtractHere:
+                StartExtract(state.settings, ui, { e.path }, ExtractTarget::Here);
+                return true;
+            case app::ArchiveDoubleClick::ExtractToFolder:
+                StartExtract(state.settings, ui, { e.path }, ExtractTarget::OwnFolder);
+                return true;
+            case app::ArchiveDoubleClick::Open:
+                break;
+            }
+#endif
     return app::OpenEntry(state, state.tabs[(size_t)tabIndex], entryIndex, error);
 }
 
@@ -109,8 +126,7 @@ void DrawAddressBar(app::AppState& state, UiState& ui, app::Tab& tab, ViewUi& v,
         if (entered)
             {
             v.addressEditing = false;
-            std::string error;
-            if (!app::NavigateTo(tab, v.addressText, error)) ShowError(ui, error);
+            NavigateView(ui, tab, v.addressText);
             }
         else if (ImGui::IsKeyPressed(ImGuiKey_Escape) || (!active && !ImGui::IsItemActivated() && ImGui::IsItemDeactivated()))
             {
@@ -213,7 +229,7 @@ void DrawAddressBar(app::AppState& state, UiState& ui, app::Tab& tab, ViewUi& v,
         }
     if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
     ImGui::EndChild();
-    if (haveClick) Navigate(ui, tab, clicked);
+    if (haveClick) NavigateView(ui, tab, clicked);
 }
 
 // Returns false when the toolbar opened a view (state.tabs moved).
@@ -221,15 +237,15 @@ bool DrawToolbar(app::AppState& state, UiState& ui, int tabIndex)
 {
     app::Tab& tab = state.tabs[(size_t)tabIndex];
     ViewUi& v = ui.view(tab.id);
-    if (IconButton("Back", ICON_MD_ARROW_BACK, "Back (Alt+Left)", app::CanGoBack(tab))) app::GoBack(tab);
+    if (IconButton("Back", ICON_MD_ARROW_BACK, "Back (Alt+Left)", app::CanGoBack(tab))) ViewBack(ui, tab);
     ImGui::SameLine();
-    if (IconButton("Forward", ICON_MD_ARROW_FORWARD, "Forward (Alt+Right)", app::CanGoForward(tab))) app::GoForward(tab);
+    if (IconButton("Forward", ICON_MD_ARROW_FORWARD, "Forward (Alt+Right)", app::CanGoForward(tab))) ViewForward(ui, tab);
     ImGui::SameLine();
-    if (IconButton("Up", ICON_MD_ARROW_UPWARD, "Up (Alt+Up)", app::CanGoUp(tab))) app::GoUp(tab);
+    if (IconButton("Up", ICON_MD_ARROW_UPWARD, "Up (Alt+Up)", app::CanGoUp(tab))) ViewUp(ui, tab);
     ImGui::SameLine();
     if (IconButton("Refresh", ICON_MD_REFRESH, "Refresh (F5)"))
         {
-        app::Refresh(tab);
+        app::Rescan(tab);
         ui.treeChildren.clear();
         }
     ImGui::SameLine();
@@ -297,15 +313,71 @@ bool DrawToolbar(app::AppState& state, UiState& ui, int tabIndex)
 
 } // namespace
 
+// "Open git remote" for the repository holding a folder: one item when it
+// has one remote, a submenu naming each when it has several, greyed out
+// when the folder is in no repository.
+void GitRemoteMenu(UiState& ui, const std::string& folder)
+{
+    if (ImGui::IsWindowAppearing())
+        {
+        ui.gitQueryPath = folder;
+        ui.gitRemotes = app::FindGitRemotes(folder);
+        }
+    static const std::vector<app::GitRemote> none;
+    const std::vector<app::GitRemote>& remotes = ui.gitQueryPath == folder ? ui.gitRemotes : none;
+    auto open = [&](const app::GitRemote& r) {
+        std::string error;
+        if (!platform::OpenUrl(r.webUrl, error)) ShowError(ui, error);
+    };
+    auto explain = [](const app::GitRemote& r) {
+        if (!ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) return;
+        if (r.webUrl.empty()) ImGui::SetTooltip("%s\nnot a web address", r.url.c_str());
+        else ImGui::SetTooltip("%s", r.webUrl.c_str());
+    };
+    if (remotes.size() == 1)
+        {
+        if (ImGui::MenuItem("Open git remote", nullptr, false, !remotes[0].webUrl.empty())) open(remotes[0]);
+        explain(remotes[0]);
+        return;
+        }
+    if (ImGui::BeginMenu("Open git remote", !remotes.empty()))
+        {
+        for (size_t i = 0; i < remotes.size(); ++i)
+            {
+            const app::GitRemote& r = remotes[i];
+            const std::string where = r.webUrl.empty() ? r.url : r.webUrl.substr(r.webUrl.find("://") + 3);
+            const std::string label = r.name + "  " + where + "###remote" + std::to_string(i);
+            if (ImGui::MenuItem(label.c_str(), nullptr, false, !r.webUrl.empty())) open(r);
+            explain(r);
+            }
+        ImGui::EndMenu();
+        }
+}
+
 void DrawRowContextMenu(app::AppState& state, UiState& ui, int tabIndex)
 {
     app::Tab& tab = state.tabs[(size_t)tabIndex];
     const bool inFolder = !tab.path.empty();
     const bool haveSelection = app::SelectedCount(tab) > 0;
     const bool focusedIsFolder = tab.focused >= 0 && tab.entries[(size_t)tab.focused].isDirectory;
-    const bool focusedIsImage = tab.focused >= 0 && !focusedIsFolder && app::IsViewableImage(tab.entries[(size_t)tab.focused].extension);
     const bool focusedIsProgram = tab.focused >= 0 && tab.entries[(size_t)tab.focused].isExecutable;
+    const bool focusedIsLauncher = tab.focused >= 0 && tab.entries[(size_t)tab.focused].extension == "desktop";
     const std::string focusedPath = tab.focused >= 0 ? tab.entries[(size_t)tab.focused].path : std::string();
+    // What the dash holds, and whether there is a dash at all, are asked as
+    // the menu opens rather than once a frame: both are GSettings reads.
+    const bool focusedCouldPin = focusedIsProgram || focusedIsLauncher;
+    if (ImGui::IsWindowAppearing())
+        {
+        ui.pinQueryPath = focusedPath;
+        ui.pinQueryCanPin = focusedCouldPin && platform::CanPinApplications();
+        ui.pinQueryPinned = ui.pinQueryCanPin && platform::IsPinned(focusedPath);
+        app::FileViewKind kind{};
+        ui.viewQueryViewable = tab.focused >= 0 && !focusedIsFolder &&
+                               app::ViewableFileInApp(focusedPath, tab.entries[(size_t)tab.focused].extension, kind);
+        }
+    const bool canPin = focusedCouldPin && ui.pinQueryPath == focusedPath && ui.pinQueryCanPin;
+    const bool pinned = canPin && ui.pinQueryPinned;
+    const bool focusedIsViewable = ui.pinQueryPath == focusedPath && ui.viewQueryViewable;
     if (ImGui::MenuItem("Open"))
         {
         OpenSelectedOrFocused(state, ui, tabIndex);
@@ -316,9 +388,33 @@ void DrawRowContextMenu(app::AppState& state, UiState& ui, int tabIndex)
         OpenView(state, ui, focusedPath);
         return;
         }
-    // The two ways to open an image, both always on offer whatever the
-    // double-click preference says.
-    if (ImGui::MenuItem("View in Davesplorer", nullptr, false, focusedIsImage)) OpenFileView(state, ui, focusedPath);
+#ifdef __linux__
+    if (ImGui::MenuItem("Show programs under here", nullptr, false, focusedIsFolder)) OpenProgramsView(state, ui, focusedPath);
+#endif
+    // The two ways to open an image, PDF, Markdown or text file, both always on
+    // offer whatever the double-click preference says.
+    if (ImGui::MenuItem("View in Davesplorer", nullptr, false, focusedIsViewable)) OpenFileView(state, ui, focusedPath);
+#ifdef __linux__
+    // Offered when everything selected is an archive, and then for all of
+    // them at once.
+    std::vector<std::string> archives;
+    for (int i : app::SelectedIndices(tab))
+        {
+        const platform::FileEntry& e = tab.entries[(size_t)i];
+        if (e.isDirectory || !app::IsArchiveName(e.name))
+            {
+            archives.clear();
+            break;
+            }
+        archives.push_back(e.path);
+        }
+    if (!archives.empty())
+        {
+        if (ImGui::MenuItem("Extract here")) StartExtract(state.settings, ui, archives, ExtractTarget::Here);
+        if (ImGui::MenuItem((ExtractToFolderLabel(archives) + "###extractown").c_str())) StartExtract(state.settings, ui, archives, ExtractTarget::OwnFolder);
+        if (ImGui::MenuItem("Extract to...", nullptr, false, !ui.fileDialogOpen)) StartExtract(state.settings, ui, archives, ExtractTarget::Choose);
+        }
+#endif
     // A program is started, not opened: no handler is asked, and it runs in
     // the folder it lives in.
     if (ImGui::MenuItem("Run", nullptr, false, focusedIsProgram))
@@ -327,8 +423,18 @@ void DrawRowContextMenu(app::AppState& state, UiState& ui, int tabIndex)
         for (int i : app::SelectedIndices(tab))
             {
             const platform::FileEntry& e = tab.entries[(size_t)i];
-            if (e.isExecutable && !platform::RunExecutable(e.path, tab.path, error)) ShowError(ui, error);
+            if (e.isExecutable && !platform::RunExecutable(e.path, "", error)) ShowError(ui, error);
             }
+        }
+    // The dash, unlike Run, acts on the focused item alone: one label cannot
+    // honestly say "pin" and "unpin" at once for a mixed selection.
+    if (ImGui::MenuItem(pinned ? "Unpin from dash" : "Pin to dash", nullptr, false, canPin))
+        {
+        std::string error;
+        const bool ok = pinned ? platform::UnpinApplication(focusedPath, error)
+                               : platform::PinApplication(focusedPath, error);
+        if (ok) ui.pinQueryPinned = !pinned;
+        else ShowError(ui, error);
         }
     if (ImGui::MenuItem("Open with default program", nullptr, false, tab.focused >= 0 && !focusedIsFolder))
         {
@@ -342,6 +448,12 @@ void DrawRowContextMenu(app::AppState& state, UiState& ui, int tabIndex)
         const std::vector<int> sel = app::SelectedIndices(tab);
         if (!sel.empty() && !platform::ShowInExplorer(tab.entries[(size_t)sel[0]].path, error)) ShowError(ui, error);
         }
+    bool selectionHasFolder = false;
+    for (int i : app::SelectedIndices(tab)) selectionHasFolder = selectionHasFolder || tab.entries[(size_t)i].isDirectory;
+    if (ImGui::MenuItem("Calculate size", nullptr, false, selectionHasFolder && inFolder)) app::CalculateSelectedSizes(tab);
+    // A folder row asks about its own repository; anything else, the one
+    // the view is in.
+    GitRemoteMenu(ui, focusedIsFolder ? focusedPath : tab.path);
     ImGui::Separator();
     std::string clipError;
     if (ImGui::MenuItem("Cut", "Ctrl+X", false, haveSelection && inFolder) && !app::CopySelection(state, tab, true, clipError)) ShowError(ui, clipError);
@@ -382,19 +494,21 @@ void DrawBackgroundContextMenu(app::AppState& state, UiState& ui, app::Tab& tab)
         RequestDialog(ui, Dialog::NewFile);
         }
     ImGui::Separator();
-    if (ImGui::MenuItem("Paste", "Ctrl+V", false, app::CanPaste(state, tab)))
-        {
-        std::string error;
-        if (!app::Paste(state, tab, error)) ShowError(ui, error);
-        }
+    if (ImGui::MenuItem("Paste", "Ctrl+V", false, app::CanPaste(state, tab))) StartPaste(state, ui, tab);
+    DrawUndoMenuItems(state, ui);
+    ImGui::Separator();
     if (ImGui::MenuItem("Select all", "Ctrl+A")) app::SelectAll(tab);
     ImGui::Separator();
-    if (ImGui::MenuItem("Refresh", "F5")) app::Refresh(tab);
+    if (ImGui::MenuItem("Refresh", "F5")) app::Rescan(tab);
+#ifdef __linux__
+    if (ImGui::MenuItem("Show programs in this folder", "Ctrl+Shift+P", false, inFolder)) OpenProgramsView(state, ui, tab.path);
+#endif
     if (ImGui::MenuItem("Open terminal here", nullptr, false, inFolder))
         {
         std::string error;
         if (!platform::OpenTerminalAt(tab.path, error)) ShowError(ui, error);
         }
+    GitRemoteMenu(ui, tab.path);
 }
 
 void NoticeNewListing(app::Tab& tab, ViewUi& v)
@@ -410,34 +524,95 @@ void NoticeNewListing(app::Tab& tab, ViewUi& v)
     v.lassoPending = v.lassoActive = false;
 }
 
-ImRect UpdateLasso(app::Tab& tab, ViewUi& v)
+void BeginLassoPress(app::Tab& tab, ViewUi& v)
+{
+    const ImGuiIO& io = ImGui::GetIO();
+    v.lassoPending = true;
+    v.lassoActive = false;
+    v.lassoAnchor = io.MousePos;
+    // The press may be outside the scrolling window (the right margin), so
+    // the scroll it was made at is read on the list's next draw.
+    v.lassoScrollKnown = false;
+    v.lassoScrollCarry = 0.0f;
+    v.lassoAdditive = io.KeyCtrl || io.KeyShift;
+    v.lassoBase = tab.selected;
+}
+
+ImRect UpdateLasso(UiState& ui, app::Tab& tab, ViewUi& v, float topInset)
 {
     ImRect rect;
     if (!v.lassoPending && !v.lassoActive) return rect;
+    ImGuiWindow* window = ImGui::GetCurrentWindow();
+    const ImGuiIO& io = ImGui::GetIO();
+
+    // The anchor is pinned to the content it was pressed on, so when the
+    // list scrolls it moves with the items and the band stretches back to
+    // where it began, possibly far off screen.
+    if (!v.lassoScrollKnown)
+        {
+        v.lassoScroll = window->Scroll;
+        v.lassoScrollKnown = true;
+        }
+    const ImVec2 anchor(v.lassoAnchor.x - (window->Scroll.x - v.lassoScroll.x),
+                        v.lassoAnchor.y - (window->Scroll.y - v.lassoScroll.y));
+
     // Grow the rectangle from its anchor to the mouse, and promote a
     // pending press to an active lasso once the mouse has moved. A plain
     // lasso replaces the selection; Ctrl/Shift adds to it.
-    const ImVec2 m = ImGui::GetIO().MousePos;
-    rect = ImRect(ImVec2(std::min(v.lassoAnchor.x, m.x), std::min(v.lassoAnchor.y, m.y)),
-                  ImVec2(std::max(v.lassoAnchor.x, m.x), std::max(v.lassoAnchor.y, m.y)));
-    if (v.lassoPending && (std::fabs(m.x - v.lassoAnchor.x) + std::fabs(m.y - v.lassoAnchor.y)) > 4.0f)
+    const ImVec2 m = io.MousePos;
+    rect = ImRect(ImVec2(std::min(anchor.x, m.x), std::min(anchor.y, m.y)),
+                  ImVec2(std::max(anchor.x, m.x), std::max(anchor.y, m.y)));
+    if (v.lassoPending && (std::fabs(m.x - anchor.x) + std::fabs(m.y - anchor.y)) > 4.0f)
         {
         v.lassoPending = false;
         v.lassoActive = true;
         if (!v.lassoAdditive) app::ClearSelection(tab);
         }
+    if (!v.lassoActive) return rect;
+
+    // Held above or below the list, scroll toward the mouse, faster the
+    // further out it is -- the speeds ImGui's own box-select uses. The
+    // mouse need not move, so the host is asked to keep drawing.
+    const float top = window->InnerRect.Min.y + topInset;
+    const float bottom = window->InnerRect.Max.y;
+    const float dist = m.y < top ? m.y - top : (m.y > bottom ? m.y - bottom : 0.0f);
+    const bool canScroll = (dist < 0.0f && window->Scroll.y > 0.0f) || (dist > 0.0f && window->Scroll.y < window->ScrollMax.y);
+    if (!canScroll)
+        {
+        v.lassoScrollCarry = 0.0f;
+        return rect;
+        }
+    const float fontSize = ImGui::GetFontSize();
+    const float speed = fontSize * 35.0f * ImLinearRemapClamp(fontSize, fontSize * 5.0f, 1.0f, 4.0f, std::fabs(dist));
+    v.lassoScrollCarry += (dist < 0.0f ? -speed : speed) * io.DeltaTime;
+    const float step = std::trunc(v.lassoScrollCarry);
+    if (step != 0.0f)
+        {
+        ImGui::SetScrollY(window->Scroll.y + step);
+        v.lassoScrollCarry -= step;
+        }
+    ui.animating = true;
     return rect;
 }
 
-void ApplyLassoToItem(app::Tab& tab, ViewUi& v, int entryIndex, const ImRect& lasso, const ImRect& item, bool verticalOnly)
+void ApplyLasso(app::Tab& tab, ViewUi& v, const ImRect& lasso, const LassoLayout& layout)
 {
     if (!v.lassoActive) return;
-    // Applied here, one frame before the highlight, which reads smoothly.
-    // In additive mode the pre-lasso selection is kept too.
-    const bool inLasso = verticalOnly ? (lasso.Min.y <= item.Max.y && lasso.Max.y >= item.Min.y)
-                                      : lasso.Overlaps(item);
-    const bool base = entryIndex < (int)v.lassoBase.size() && v.lassoBase[(size_t)entryIndex];
-    tab.selected[(size_t)entryIndex] = (v.lassoAdditive ? (base || inLasso) : inLasso) ? 1 : 0;
+    // Every item by its computed place, not just the ones drawn: the list
+    // clipper skips what is scrolled away, and a band dragged past the edge
+    // covers exactly those. The highlight follows on the next frame.
+    const int columns = std::max(1, layout.columns);
+    for (size_t pos = 0; pos < tab.visible.size(); ++pos)
+        {
+        const int entryIndex = tab.visible[pos];
+        const ImVec2 min(layout.origin.x + (float)((int)pos % columns) * layout.pitch.x,
+                         layout.origin.y + (float)((int)pos / columns) * layout.pitch.y);
+        const ImVec2 max(min.x + layout.size.x, min.y + layout.size.y);
+        const bool inLasso = lasso.Min.y < max.y && lasso.Max.y > min.y &&
+                             (layout.verticalOnly || (lasso.Min.x < max.x && lasso.Max.x > min.x));
+        const bool base = entryIndex < (int)v.lassoBase.size() && v.lassoBase[(size_t)entryIndex];
+        tab.selected[(size_t)entryIndex] = (v.lassoAdditive ? (base || inLasso) : inLasso) ? 1 : 0;
+        }
 }
 
 void DrawLassoBand(const ViewUi& v, const ImRect& lasso)
@@ -503,14 +678,7 @@ void ResolveListClicks(app::AppState& state, UiState& ui, int tabIndex, const Li
         // Press in empty space begins a rubber-band; it stays pending (and
         // the selection untouched) until the mouse moves, so a plain click
         // still just clears the selection on release.
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-            {
-            v.lassoPending = true;
-            v.lassoActive = false;
-            v.lassoAnchor = io.MousePos;
-            v.lassoAdditive = io.KeyCtrl || io.KeyShift;
-            v.lassoBase = tab.selected;
-            }
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) BeginLassoPress(tab, v);
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) ImGui::OpenPopup("BackgroundContext");
         }
 }
@@ -585,7 +753,7 @@ void HandleListKeys(app::AppState& state, UiState& ui, int tabIndex)
         OpenSelectedOrFocused(state, ui, tabIndex);
         return;   // may have opened views and moved state.tabs
         }
-    if (ImGui::IsKeyPressed(ImGuiKey_Backspace)) app::GoBack(tab);
+    if (ImGui::IsKeyPressed(ImGuiKey_Backspace)) ViewBack(ui, tab);
     if (ImGui::IsKeyPressed(ImGuiKey_F2) && app::SelectedCount(tab) == 1 && !tab.path.empty())
         {
         ui.dialogEntry = app::SelectedIndices(tab)[0];
@@ -605,11 +773,40 @@ void HandleListKeys(app::AppState& state, UiState& ui, int tabIndex)
     std::string clipError;
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_C, false) && !tab.path.empty() && !app::CopySelection(state, tab, false, clipError)) ShowError(ui, clipError);
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_X, false) && !tab.path.empty() && !app::CopySelection(state, tab, true, clipError)) ShowError(ui, clipError);
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && app::CanPaste(state, tab))
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && app::CanPaste(state, tab)) StartPaste(state, ui, tab);
+}
+
+// A folder's Size cell: blank until measured, then its total. A total
+// still climbing is faint, as is a folder on a network drive the toggle
+// passed over.
+void DrawFolderSizeCell(const app::Tab& tab, int entryIndex)
+{
+    using app::foldersize::State;
+    const uint8_t raw = (size_t)entryIndex < tab.sizeState.size() ? tab.sizeState[(size_t)entryIndex] : 0;
+    const State st = (State)(raw & ~app::foldersize::kPartialBit);
+    const bool partial = (raw & app::foldersize::kPartialBit) != 0;
+    const uint64_t bytes = tab.entries[(size_t)entryIndex].size;
+    std::string text;
+    const char* tip = nullptr;
+    switch (st)
         {
-        std::string error;
-        if (!app::Paste(state, tab, error)) ShowError(ui, error);
+        case State::Done:
+            text = app::SizeInKB(bytes) + (partial ? "+" : "");
+            if (partial) tip = "At least this much: part of it could not be read, or is on a network drive.";
+            break;
+        case State::Running: text = app::SizeInKB(bytes) + " \u2026"; break;
+        case State::Queued:  text = "\u2026"; break;
+        case State::Skipped:
+            text = "\u2014";
+            tip = "On a network drive, so Folder sizes leaves it alone. Right-click > Calculate size to measure it.";
+            break;
+        case State::None:    return;
         }
+    const float w = ImGui::CalcTextSize(text.c_str()).x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - w));
+    if (st == State::Done) MutedText(text.c_str());
+    else FaintText(text.c_str());
+    if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
 }
 
 void DrawFileTable(app::AppState& state, UiState& ui, int tabIndex)
@@ -657,7 +854,7 @@ void DrawFileTable(app::AppState& state, UiState& ui, int tabIndex)
         }
 
     NoticeNewListing(tab, v);
-    const ImRect lassoRect = UpdateLasso(tab, v);
+    const ImRect lassoRect = UpdateLasso(ui, tab, v, ImGui::TableGetHeaderRowHeight());
 
     const ImVec4 selectedBg = ImGui::ColorConvertU32ToFloat4(WithAlpha(CurrentPalette().accent, 70));
     const ImVec4 hoveredBg  = ImGui::ColorConvertU32ToFloat4(WithAlpha(CurrentPalette().accent, 40));
@@ -666,6 +863,8 @@ void DrawFileTable(app::AppState& state, UiState& ui, int tabIndex)
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, selectedBg);
 
     ListClicks clicks;
+    LassoLayout lassoLayout;
+    lassoLayout.verticalOnly = true;
 
     ImGuiListClipper clipper;
     clipper.Begin((int)tab.visible.size());
@@ -676,6 +875,10 @@ void DrawFileTable(app::AppState& state, UiState& ui, int tabIndex)
         }
     while (clipper.Step())
         {
+        // Rows are one height, measured by the clipper on its first step;
+        // row n is where the clipper itself would seek to for it.
+        lassoLayout.origin.y = (float)(clipper.StartPosY + clipper.StartSeekOffsetY);
+        lassoLayout.pitch.y = lassoLayout.size.y = clipper.ItemsHeight;
         for (int pos = clipper.DisplayStart; pos < clipper.DisplayEnd; ++pos)
             {
             const int entryIndex = tab.visible[(size_t)pos];
@@ -702,12 +905,6 @@ void DrawFileTable(app::AppState& state, UiState& ui, int tabIndex)
             const bool clicked = ImGui::Selectable(label.c_str(), isSelected,
                 ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick | ImGuiSelectableFlags_AllowOverlap);
             const bool rowHoveredNow = ImGui::IsItemHovered();
-            // Rubber-band membership: the selectable spans all columns, so
-            // its rect is the whole row, and rows read as full-width, so
-            // the band selects by vertical overlap: a drag anywhere down
-            // the list (the right margin included) grabs the rows its
-            // height covers.
-            ApplyLassoToItem(tab, v, entryIndex, lassoRect, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()), true);
             if (!tab.path.empty()) FileDragSource(state, ui, tab, entryIndex);
             if (e.isDirectory && FileDropTarget(state, ui, e.path)) ui.rowDropHovered = true;
 
@@ -768,10 +965,16 @@ void DrawFileTable(app::AppState& state, UiState& ui, int tabIndex)
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - w));
                 MutedText(size.c_str());
                 }
+            else
+                DrawFolderSizeCell(tab, entryIndex);
             }
         }
     ImGui::PopStyleColor(3);
 
+    // Rows read as full-width, so the band selects by vertical overlap: a
+    // drag anywhere down the list (the right margin included) grabs the
+    // rows its height covers.
+    if (lassoLayout.pitch.y > 0.0f) ApplyLasso(tab, v, lassoRect, lassoLayout);
     DrawLassoBand(v, lassoRect);
     EndLassoOnRelease(tab, v);
     ResolveListClicks(state, ui, tabIndex, clicks);
@@ -796,6 +999,7 @@ void DrawStatusBar(app::AppState& state, UiState& ui, app::Tab& tab)
     // the count climb with no explanation.
     if (tab.scanning) text += "    scanning subfolders...";
     if (tab.scanTruncated) text += "    stopped at " + std::to_string(app::kMaxTreeEntries) + " items";
+    if (tab.sizing) text += "    measuring folders...";
     ImGui::Separator();
     ImGui::AlignTextToFramePadding();
     MutedText(text.c_str());
@@ -837,6 +1041,9 @@ void DrawViewContents(app::AppState& state, UiState& ui, int tabIndex)
     if (!DrawToolbar(state, ui, tabIndex)) return;
 
     app::Tab& tab = state.tabs[(size_t)tabIndex];
+    // Only a view being drawn asks for sizes, and only one with a Size
+    // column to put them in.
+    app::UpdateFolderSizes(tab, state.settings, tab.viewMode != app::ViewMode::Thumbnails);
     // The status bar holds buttons now, so it is a frame tall, not a line.
     const float statusHeight = state.settings.showStatusBar
                                    ? ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y * 2
@@ -877,16 +1084,9 @@ void DrawViewContents(app::AppState& state, UiState& ui, int tabIndex)
         // begins a rubber-band; the table's own handling promotes and draws
         // it. This is the always-available start point for a packed folder.
         ViewUi& v = ui.view(tab.id);
-        ImGuiIO& io = ImGui::GetIO();
         if (!tab.path.empty() && !v.lassoActive && !v.lassoPending && !ImGui::IsDragDropActive() &&
             ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-            {
-            v.lassoPending = true;
-            v.lassoActive = false;
-            v.lassoAnchor = io.MousePos;
-            v.lassoAdditive = io.KeyCtrl || io.KeyShift;
-            v.lassoBase = tab.selected;
-            }
+            BeginLassoPress(tab, v);
         }
     ImGui::EndChild();
     HandleListKeys(state, ui, tabIndex);
@@ -901,6 +1101,7 @@ bool DrawView(app::AppState& state, UiState& ui, int tabIndex)
     app::Tab& tab = state.tabs[(size_t)tabIndex];
     ViewUi& v = ui.view(tab.id);
 
+    const bool wantFront = v.wantFocus;
     if (v.wantFocus)
         {
         ImGui::SetNextWindowFocus();
@@ -922,8 +1123,16 @@ bool DrawView(app::AppState& state, UiState& ui, int tabIndex)
     const std::string name = ViewWindowName(state, tab);
     bool open = true;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6, 6));
-    const bool visible = ImGui::Begin(name.c_str(), &open, ImGuiWindowFlags_NoCollapse);
+    const bool visible = PaneBegin(state, name.c_str(), &open, ImGuiWindowFlags_NoCollapse);
     ImGui::PopStyleVar();
+    // Right-click on the view's tab (its title bar when floating): straight
+    // after Begin the last item is that tab, even for a tab not in front.
+    if (ImGui::BeginPopupContextItem("###viewtab"))
+        {
+        if (ImGui::MenuItem(tab.pinned ? "Remove pin" : "Pin")) app::SetPinned(state, tabIndex, !tab.pinned);
+        if (ImGui::MenuItem(tab.locked ? "Unlock tab" : "Lock tab")) tab.locked = !tab.locked;
+        ImGui::EndPopup();
+        }
     if (visible)
         {
         v.dockId = ImGui::GetWindowDockID();
@@ -934,9 +1143,10 @@ bool DrawView(app::AppState& state, UiState& ui, int tabIndex)
             state.activeTab = tabIndex;
             ui.activeFileView = -1;
             }
-        DrawViewContents(state, ui, tabIndex);
         }
-    ImGui::End();
+    const bool body = PaneAfterBegin(state, ui, visible, wantFront);
+    if (visible) DrawViewContents(state, ui, tabIndex);
+    PaneEnd(body);
     return !open;
 }
 

@@ -9,7 +9,9 @@
 #include "app/FileOps.h"
 #include "app/Listing.h"
 #include "app/Navigation.h"
+#include "app/PathUtil.h"
 #include "app/Selection.h"
+#include "platform/Clipboard.h"
 #include "platform/Shell.h"
 
 #include "imgui.h"
@@ -32,6 +34,60 @@ void ShowError(UiState& ui, const std::string& message)
 {
     ui.dialogMessage = message;
     RequestDialog(ui, Dialog::Error);
+}
+
+void StartMove(app::AppState& state, UiState& ui, const std::vector<std::string>& sources,
+               const std::string& dest, bool fromCut)
+{
+    if (sources.empty()) return;
+    ui.moveSources = sources;
+    ui.moveDest = dest;
+    ui.moveFromCut = fromCut;
+    const std::string where = app::LocationTitle(state, dest);
+    ui.dialogMessage = sources.size() == 1
+        ? "Move '" + app::PathName(sources[0]) + "' to " + where + "?"
+        : "Move these " + std::to_string(sources.size()) + " items to " + where + "?";
+    RequestDialog(ui, Dialog::Move);
+}
+
+void StartPaste(app::AppState& state, UiState& ui, app::Tab& tab)
+{
+    std::vector<std::string> paths;
+    bool cut = false;
+    if (tab.path.empty() || !platform::GetClipboardFiles(paths, cut)) return;
+    if (cut && app::WouldMove(paths, tab.path))
+        {
+        StartMove(state, ui, paths, tab.path, true);
+        return;
+        }
+    std::string error;
+    if (!app::PastePaths(state, paths, cut, tab.path, error)) ShowError(ui, error);
+}
+
+void StartUndo(app::AppState& state, UiState& ui, size_t index)
+{
+    if (index >= state.undoHistory.size()) return;
+    ui.undoIndex = index;
+    ui.undoLabel = state.undoHistory[index].label;
+    ui.dialogMessage = app::UndoQuestion(state, state.undoHistory[index]);
+    RequestDialog(ui, Dialog::Undo);
+}
+
+void DrawUndoMenuItems(app::AppState& state, UiState& ui)
+{
+    const std::vector<app::UndoEntry>& history = state.undoHistory;
+    // The ### keeps one id while the label follows the newest entry.
+    const std::string undo = history.empty() ? "Undo" : "Undo " + history.back().label;
+    if (ImGui::MenuItem((undo + "###Undo").c_str(), "Ctrl+Z", false, !history.empty()))
+        StartUndo(state, ui, history.size() - 1);
+    // Any of the last few, not only the newest: each checks the disk for
+    // itself, so taking one back out of order is safe.
+    if (ImGui::BeginMenu("Undo history", !history.empty()))
+        {
+        for (size_t i = history.size(); i-- > 0;)
+            if (ImGui::MenuItem((history[i].label + "###undo" + std::to_string(i)).c_str())) StartUndo(state, ui, i);
+        ImGui::EndMenu();
+        }
 }
 
 void ZoomBy(app::AppState& state, float delta)
@@ -59,6 +115,43 @@ int OpenView(app::AppState& state, UiState& ui, const std::string& path, ImGuiID
     return index;
 }
 
+void NavigateView(UiState& ui, app::Tab& tab, const std::string& path, const std::string& select)
+{
+    std::string error;
+    if (!app::LockedAgainst(tab, path))
+        {
+        if (!app::NavigateTo(tab, path, error)) ShowError(ui, error);
+        return;
+        }
+    // A scratch tab says whether the folder is there, in the same words a
+    // plain navigation would.
+    app::Tab probe;
+    if (!app::NavigateTo(probe, path, error))
+        {
+        ShowError(ui, error);
+        return;
+        }
+    ui.lockedOpens.push_back({ probe.path, tab.id, ui.view(tab.id).dockId, select });
+}
+
+void ViewBack(UiState& ui, app::Tab& tab)
+{
+    if (tab.locked && app::CanGoBack(tab)) NavigateView(ui, tab, tab.history[(size_t)tab.historyIndex - 1]);
+    else app::GoBack(tab);
+}
+
+void ViewForward(UiState& ui, app::Tab& tab)
+{
+    if (tab.locked && app::CanGoForward(tab)) NavigateView(ui, tab, tab.history[(size_t)tab.historyIndex + 1]);
+    else app::GoForward(tab);
+}
+
+void ViewUp(UiState& ui, app::Tab& tab)
+{
+    if (tab.locked && app::CanGoUp(tab)) NavigateView(ui, tab, app::ParentPath(tab.path));
+    else app::GoUp(tab);
+}
+
 void RequestSplitView(UiState& ui, int tabId, ImGuiDir dir)
 {
     ui.splitRequest.tabId = tabId;
@@ -81,18 +174,27 @@ void BuildDefaultLayout(app::AppState& state, UiState& ui, ImGuiID dockspaceId, 
     if (ImGuiDockNode* nav = ImGui::DockBuilderGetNode(left))
         nav->SetLocalFlags(nav->LocalFlags | ImGuiDockNodeFlags_HiddenTabBar);
     ImGui::DockBuilderDockWindow(kNavWindow, left);
+    // File views get their own half on the right of the folder views.
+    ImGuiID views = right;
+    ui.viewerDock = 0;
+    if (!state.fileViews.empty()) ImGui::DockBuilderSplitNode(right, ImGuiDir_Right, 0.5f, &ui.viewerDock, &views);
     for (const app::Tab& tab : state.tabs)
         {
-        ImGui::DockBuilderDockWindow(ViewWindowName(state, tab).c_str(), right);
+        ImGui::DockBuilderDockWindow(ViewWindowName(state, tab).c_str(), views);
         ui.view(tab.id).shown = true;   // docked here explicitly; no FirstUseEver hint needed
         }
     for (const app::FileView& f : state.fileViews)
         {
-        ImGui::DockBuilderDockWindow(FileViewWindowName(state, f).c_str(), right);
+        ImGui::DockBuilderDockWindow(FileViewWindowName(state, f).c_str(), ui.viewerDock);
         ui.fileView(f.id).shown = true;
         }
+    for (const app::ProgramsView& p : state.programViews)
+        {
+        ImGui::DockBuilderDockWindow(ProgramsWindowName(state, p).c_str(), views);
+        ui.programsView(p.id).shown = true;
+        }
     ImGui::DockBuilderFinish(dockspaceId);
-    ui.defaultViewDock = right;
+    ui.defaultViewDock = views;
 }
 
 // Splits the dock node of one view and opens a new view in the new half.
@@ -216,6 +318,38 @@ void DrawMenuBar(app::AppState& state, UiState& ui)
             return;
             }
         ImGui::Separator();
+        // The file dialogs are the host's; while one is up the items wait.
+        const bool dialogFree = !ui.fileDialogOpen;
+        if (ImGui::MenuItem("Open layout...", nullptr, false, dialogFree)) ui.fileDialogRequest = FileDialog::OpenLayout;
+        if (ImGui::BeginMenu("Recent layouts", !s.recentLayouts.empty()))
+            {
+            // A copy: choosing one reorders the list.
+            const std::vector<std::string> recent = s.recentLayouts;
+            for (size_t i = 0; i < recent.size(); ++i)
+                {
+                // Named after the file; two of the same name in different
+                // folders are told apart by the tooltip.
+                const std::string label = app::PathName(recent[i]) + "###recent" + std::to_string(i);
+                if (ImGui::MenuItem(label.c_str())) ui.layoutToOpen = recent[i];
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", recent[i].c_str());
+                }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Clear list"))
+                {
+                s.recentLayouts.clear();
+                app::SaveAppState(state);
+                }
+            ImGui::EndMenu();
+            }
+        // Save writes the layout last opened or saved again; with none yet
+        // it asks where, like Save as.
+        if (ImGui::MenuItem("Save layout", nullptr, false, dialogFree || !state.currentLayout.empty()))
+            {
+            if (state.currentLayout.empty()) ui.fileDialogRequest = FileDialog::SaveLayout;
+            else ui.layoutToSave = state.currentLayout;
+            }
+        if (ImGui::MenuItem("Save layout as...", nullptr, false, dialogFree)) ui.fileDialogRequest = FileDialog::SaveLayout;
+        ImGui::Separator();
         if (ImGui::MenuItem("New folder", "Ctrl+Shift+N", false, inFolder)) StartNewFolder(state, ui);
         if (ImGui::MenuItem("New text file", nullptr, false, inFolder)) StartNewFile(state, ui);
         ImGui::Separator();
@@ -232,14 +366,12 @@ void DrawMenuBar(app::AppState& state, UiState& ui)
 
     if (ImGui::BeginMenu("Edit"))
         {
+        DrawUndoMenuItems(state, ui);
+        ImGui::Separator();
         std::string clipError;
         if (ImGui::MenuItem("Cut", "Ctrl+X", false, haveSelection && inFolder) && !app::CopySelection(state, tab, true, clipError)) ShowError(ui, clipError);
         if (ImGui::MenuItem("Copy", "Ctrl+C", false, haveSelection && inFolder) && !app::CopySelection(state, tab, false, clipError)) ShowError(ui, clipError);
-        if (ImGui::MenuItem("Paste", "Ctrl+V", false, app::CanPaste(state, tab)))
-            {
-            std::string error;
-            if (!app::Paste(state, tab, error)) ShowError(ui, error);
-            }
+        if (ImGui::MenuItem("Paste", "Ctrl+V", false, app::CanPaste(state, tab))) StartPaste(state, ui, tab);
         ImGui::Separator();
         if (ImGui::MenuItem("Select all", "Ctrl+A")) app::SelectAll(tab);
         if (ImGui::MenuItem("Select none")) app::ClearSelection(tab);
@@ -273,6 +405,10 @@ void DrawMenuBar(app::AppState& state, UiState& ui)
         ImGui::Separator();
         if (ImGui::MenuItem("Expand all subfolders", "Ctrl+Shift+E", tab.expandAll, !tab.path.empty()))
             app::SetExpandAll(tab, s, !tab.expandAll);
+#ifdef __linux__
+        if (ImGui::MenuItem("Programs in this folder", "Ctrl+Shift+P", false, !tab.path.empty()))
+            OpenProgramsView(state, ui, tab.path);
+#endif
         ImGui::Separator();
         ImGui::MenuItem("Navigation pane", nullptr, &s.showNavPane);
         ImGui::MenuItem("Shortcut bar", nullptr, &s.showShortcutBar);
@@ -283,8 +419,21 @@ void DrawMenuBar(app::AppState& state, UiState& ui)
             for (app::Tab& t : state.tabs) app::ApplyView(t, s);
             ui.treeChildren.clear();
             }
+        // Off by default: every folder shown is walked to the bottom.
+        if (ImGui::MenuItem("Folder sizes", nullptr, &s.showFolderSizes)) app::FolderSizesToggled(state);
         ImGui::MenuItem("File name extensions", nullptr, &s.showExtensions);
         ImGui::MenuItem("Open images in Davesplorer", nullptr, &s.openImagesInApp);
+        ImGui::MenuItem("Open PDF and Markdown in Davesplorer", nullptr, &s.openDocumentsInApp);
+        ImGui::MenuItem("Open text files in Davesplorer", nullptr, &s.openTextInApp);
+#ifdef __linux__
+        if (ImGui::BeginMenu("Double-click on an archive"))
+            {
+            const char* names[] = { "Ask", "Extract here", "Extract to its own folder", "Open with default program" };
+            for (int i = 0; i < 4; ++i)
+                if (ImGui::MenuItem(names[i], nullptr, (int)s.archiveDoubleClick == i)) s.archiveDoubleClick = (app::ArchiveDoubleClick)i;
+            ImGui::EndMenu();
+            }
+#endif
         ImGui::Separator();
         if (ImGui::BeginMenu("Sort by"))
             {
@@ -314,8 +463,8 @@ void DrawMenuBar(app::AppState& state, UiState& ui)
         ImGui::Separator();
         if (ImGui::MenuItem("Refresh", "F5"))
             {
-            app::Refresh(tab);
-            state.drives = platform::GetDrives();
+            app::Rescan(tab);
+            app::RefreshDrives(state);
             ui.treeChildren.clear();
             }
         if (ImGui::MenuItem("Reset layout")) ui.resetLayoutRequested = true;
@@ -324,16 +473,17 @@ void DrawMenuBar(app::AppState& state, UiState& ui)
 
     if (ImGui::BeginMenu("Go"))
         {
-        if (ImGui::MenuItem("Back", "Alt+Left", false, app::CanGoBack(tab))) app::GoBack(tab);
-        if (ImGui::MenuItem("Forward", "Alt+Right", false, app::CanGoForward(tab))) app::GoForward(tab);
-        if (ImGui::MenuItem("Up", "Alt+Up", false, app::CanGoUp(tab))) app::GoUp(tab);
+        if (ImGui::MenuItem("Back", "Alt+Left", false, app::CanGoBack(tab))) ViewBack(ui, tab);
+        if (ImGui::MenuItem("Forward", "Alt+Right", false, app::CanGoForward(tab))) ViewForward(ui, tab);
+        if (ImGui::MenuItem("Up", "Alt+Up", false, app::CanGoUp(tab))) ViewUp(ui, tab);
         ImGui::Separator();
-        std::string error;
-        if (ImGui::MenuItem("This PC")) app::NavigateTo(tab, "", error);
+        if (ImGui::MenuItem("This PC")) NavigateView(ui, tab, "");
         for (const platform::KnownFolder& kf : state.quickAccess)
-            if (ImGui::MenuItem(kf.name.c_str())) app::NavigateTo(tab, kf.path, error);
+            if (ImGui::MenuItem(kf.name.c_str())) NavigateView(ui, tab, kf.path);
         ImGui::EndMenu();
         }
+
+    DrawSettingsMenu(state, ui);
 
     if (ImGui::BeginMenu("Help"))
         {
@@ -386,12 +536,16 @@ void HandleGlobalShortcuts(app::AppState& state, UiState& ui)
     if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_RightArrow)) RequestSplitView(ui, tab.id, ImGuiDir_Right);
     if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_DownArrow)) RequestSplitView(ui, tab.id, ImGuiDir_Down);
     if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_E)) app::SetExpandAll(tab, state.settings, !tab.expandAll);
-    if (chord(ImGuiMod_Alt | ImGuiKey_LeftArrow)) app::GoBack(tab);
-    if (chord(ImGuiMod_Alt | ImGuiKey_RightArrow)) app::GoForward(tab);
-    if (chord(ImGuiMod_Alt | ImGuiKey_UpArrow)) app::GoUp(tab);
+#ifdef __linux__
+    if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P) && !tab.path.empty()) OpenProgramsView(state, ui, tab.path);
+#endif
+    if (chord(ImGuiMod_Alt | ImGuiKey_LeftArrow)) ViewBack(ui, tab);
+    if (chord(ImGuiMod_Alt | ImGuiKey_RightArrow)) ViewForward(ui, tab);
+    if (chord(ImGuiMod_Alt | ImGuiKey_UpArrow)) ViewUp(ui, tab);
     if (chord(ImGuiKey_F5))
         {
-        app::Refresh(tab);
+        app::Rescan(tab);
+        app::RefreshDrives(state);
         ui.treeChildren.clear();
         }
     if (chord(ImGuiMod_Ctrl | ImGuiKey_L) || chord(ImGuiMod_Alt | ImGuiKey_D))
@@ -401,21 +555,26 @@ void HandleGlobalShortcuts(app::AppState& state, UiState& ui)
         v.addressWantFocus = true;
         v.addressText = tab.path;
         }
-    if (chord(ImGuiMod_Ctrl | ImGuiKey_F) || chord(ImGuiMod_Ctrl | ImGuiKey_E)) ui.view(tab.id).searchWantFocus = true;
+    // A focused PDF or Markdown view has a find of its own.
+    if ((chord(ImGuiMod_Ctrl | ImGuiKey_F) || chord(ImGuiMod_Ctrl | ImGuiKey_E)) && ui.activeFileView < 0) ui.view(tab.id).searchWantFocus = true;
     if (chord(ImGuiMod_Ctrl | ImGuiKey_Equal) || chord(ImGuiMod_Ctrl | ImGuiKey_KeypadAdd)) ZoomBy(state, 0.1f);
     if (chord(ImGuiMod_Ctrl | ImGuiKey_Minus) || chord(ImGuiMod_Ctrl | ImGuiKey_KeypadSubtract)) ZoomBy(state, -0.1f);
     if (chord(ImGuiMod_Ctrl | ImGuiKey_0) || chord(ImGuiMod_Ctrl | ImGuiKey_Keypad0)) ZoomReset(state);
     if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_N) && !tab.path.empty()) StartNewFolder(state, ui);
-    if (io.KeyCtrl && io.MouseWheel != 0.0f) ZoomBy(state, io.MouseWheel > 0 ? 0.1f : -0.1f);
+    if (chord(ImGuiMod_Ctrl | ImGuiKey_Z) && !state.undoHistory.empty()) StartUndo(state, ui, state.undoHistory.size() - 1);
+    if (io.KeyCtrl && io.MouseWheel != 0.0f && !ui.wheelTaken) ZoomBy(state, io.MouseWheel > 0 ? 0.1f : -0.1f);
 }
 
 } // namespace
 
 void DrawFrame(app::AppState& state, UiState& ui)
 {
+    ui.animating = false;   // whatever still moves says so again this frame
+    ui.wheelTaken = false;
     thumbnails::Pump();
     textures::Pump();
     BeginDragDropFrame(state, ui);
+    TickExtract(state, ui);
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -435,13 +594,19 @@ void DrawFrame(app::AppState& state, UiState& ui)
     if (state.settings.showShortcutBar) DrawShortcutBar(state, ui);
 
     const ImGuiID dockspaceId = ImGui::GetID("MainDockspace");
+    ui.dockspaceId = dockspaceId;
     if (ui.resetLayoutRequested || ImGui::DockBuilderGetNode(dockspaceId) == nullptr)
         {
         ui.resetLayoutRequested = false;
         BuildDefaultLayout(state, ui, dockspaceId, viewport->WorkSize);
         }
+    HandleLayoutRequests(state, ui, viewport->WorkSize);
     HandleSplitRequest(state, ui);
+    HandleViewerSplit(state, ui);
+    CollapseEmptyMainPane(state, ui, dockspaceId);
+    const bool tabsPushed = PushTabBarSize(state);
     ImGui::DockSpace(dockspaceId, ImVec2(0, 0), ImGuiDockNodeFlags_None);
+    PopTabBarSize(tabsPushed);
     // The central node is where views go by default; it moves around as
     // the user splits, so look it up each frame.
     if (ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(dockspaceId)) ui.defaultViewDock = central->ID;
@@ -450,7 +615,10 @@ void DrawFrame(app::AppState& state, UiState& ui)
     if (state.settings.showNavPane)
         {
         bool open = true;
-        if (ImGui::Begin(kNavWindow, &open, ImGuiWindowFlags_NoCollapse)) DrawNavPane(state, ui);
+        const bool pushed = PushTabBarSize(state, kNavWindow);
+        const bool visible = ImGui::Begin(kNavWindow, &open, ImGuiWindowFlags_NoCollapse);
+        PopTabBarSize(pushed);
+        if (visible) DrawNavPane(state, ui);
         ImGui::End();
         if (!open) state.settings.showNavPane = false;
         }
@@ -480,12 +648,24 @@ void DrawFrame(app::AppState& state, UiState& ui)
         if (DrawFileView(state, ui, i)) closingFiles.push_back(state.fileViews[(size_t)i].id);
     for (int id : closingFiles) CloseFileView(state, ui, id);
 
+    // And the Programs windows.
+    std::vector<int> closingPrograms;
+    const int programCount = (int)state.programViews.size();
+    for (int i = 0; i < programCount; ++i)
+        if (DrawProgramsView(state, ui, i)) closingPrograms.push_back(state.programViews[(size_t)i].id);
+    for (int id : closingPrograms) CloseProgramsView(state, ui, id);
+
+    // What the vertical tab columns and locked views asked for, now that
+    // no window is being drawn.
+    HandlePaneRequests(state, ui);
+
     // Dialogs are opened and drawn in the host window so OpenPopup and
     // BeginPopupModal see the same ID stack, whichever pane asked.
     ImGui::Begin(kHostWindow);
     DrawDialogs(state, ui);
     ImGui::End();
 
+    DrawSettingsWindow(state, ui);
     if (ui.showMetrics) ImGui::ShowMetricsWindow(&ui.showMetrics);
     if (ui.showDemo) ImGui::ShowDemoWindow(&ui.showDemo);
 

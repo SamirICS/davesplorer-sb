@@ -4,6 +4,8 @@
 #include "platform/Strings.h"
 
 #include "app/AppState.h"
+#include "app/Extract.h"
+#include "app/FolderSize.h"
 #include "app/TreeScan.h"
 #include "ui/Fonts.h"
 #include "ui/MainWindow.h"
@@ -15,16 +17,18 @@
 #include <SDL3/SDL.h>
 #ifdef _WIN32
 #include <windows.h>
-#else
-#include <filesystem>
 #endif
+#include "app/Layout.h"
 #include "app/PathUtil.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
 
+#include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <mutex>
 #include <string>
 
 namespace platform
@@ -50,6 +54,86 @@ void ShowFatal(const char* what)
     // only channel that reaches the user.
     std::fprintf(stderr, "%s\n", what);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Davesplorer", what, nullptr);
+}
+
+// The layout file dialogs. SDL may answer on another thread, so the answer
+// waits here until the main loop hands it to the interface.
+struct LayoutDialogResult
+{
+    std::mutex       mutex;
+    bool             done = false;
+    ui::FileDialog   kind = ui::FileDialog::None;
+    std::string      path;    // empty when the user cancelled
+    std::string      error;
+};
+LayoutDialogResult g_layoutDialog;
+
+void SDLCALL OnLayoutDialog(void* userdata, const char* const* files, int)
+{
+    std::lock_guard<std::mutex> lock(g_layoutDialog.mutex);
+    g_layoutDialog.done = true;
+    g_layoutDialog.kind = (ui::FileDialog)(intptr_t)userdata;
+    g_layoutDialog.path.clear();
+    g_layoutDialog.error.clear();
+    if (!files) g_layoutDialog.error = SDL_GetError();
+    else if (files[0]) g_layoutDialog.path = files[0];
+}
+
+void ShowLayoutDialog(SDL_Window* window, ui::FileDialog kind, const app::AppState& state, const std::string& archiveDir)
+{
+    static const SDL_DialogFileFilter filters[] = { { "Davesplorer layouts", app::kLayoutExtension } };
+    // Layouts are suggested a home of their own beside the settings.
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(reinterpret_cast<const char8_t*>(state.layoutsDir.c_str())), ec);
+    void* tag = (void*)(intptr_t)kind;
+    if (kind == ui::FileDialog::ExtractDest)
+        {
+        // Suggests the folder the (first) archive sits in.
+        SDL_ShowOpenFolderDialog(OnLayoutDialog, tag, window, archiveDir.empty() ? nullptr : archiveDir.c_str(), false);
+        return;
+        }
+    if (kind == ui::FileDialog::OpenLayout)
+        {
+        SDL_ShowOpenFileDialog(OnLayoutDialog, tag, window, filters, 1, state.layoutsDir.c_str(), false);
+        }
+    else
+        {
+        const std::string suggested = !state.currentLayout.empty()
+            ? state.currentLayout
+            : app::JoinPath(state.layoutsDir, std::string("layout.") + app::kLayoutExtension);
+        SDL_ShowSaveFileDialog(OnLayoutDialog, tag, window, filters, 1, suggested.c_str());
+        }
+}
+
+// A finished dialog becomes a layout to open or to save to.
+void PumpLayoutDialog(ui::UiState& ui)
+{
+    std::lock_guard<std::mutex> lock(g_layoutDialog.mutex);
+    if (!g_layoutDialog.done) return;
+    g_layoutDialog.done = false;
+    ui.fileDialogOpen = false;
+    std::string path = std::move(g_layoutDialog.path);
+    if (!g_layoutDialog.error.empty())
+        {
+        ui::ShowError(ui, "Could not show the file dialog: " + g_layoutDialog.error);
+        return;
+        }
+    if (g_layoutDialog.kind == ui::FileDialog::ExtractDest)
+        {
+        if (path.empty()) ui.extractArchives.clear();   // cancelled
+        else ui.extractDestChosen = path;
+        return;
+        }
+    if (path.empty()) return;   // cancelled
+    if (g_layoutDialog.kind == ui::FileDialog::OpenLayout)
+        {
+        ui.layoutToOpen = path;
+        return;
+        }
+    // Not every desktop's save dialog adds the extension the filter names.
+    const std::string ext = std::string(".") + app::kLayoutExtension;
+    if (path.size() < ext.size() || ToLowerAscii(path.substr(path.size() - ext.size())) != ext) path += ext;
+    ui.layoutToSave = path;
 }
 
 } // namespace
@@ -138,7 +222,13 @@ int RunApplication(int argc, char** argv)
 
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer3_Init(renderer);
+    if (!state.viewOnStart.empty()) ui::OpenFileView(state, uiState, state.viewOnStart);
+    // Last run's views and splits, unless a folder or file was named on
+    // the command line: then that is what was asked to be shown.
+    const bool startArgument = argc > 1 && argv[1] && argv[1][0] != '\0';
+    if (s.restoreSession && !startArgument && std::filesystem::exists(std::filesystem::path(reinterpret_cast<const char8_t*>(state.sessionFile.c_str())))) uiState.sessionToRestore = state.sessionFile;
     SDL_ShowWindow(window);
+    InitDragOut(window);
 
     bool running = true;
     while (running && !state.quitRequested)
@@ -146,8 +236,9 @@ int RunApplication(int argc, char** argv)
         SDL_Event event;
         // Block until something happens rather than spinning: a file
         // explorer sitting idle should cost nothing. The timeout keeps
-        // tooltips and blinking cursors alive.
-        if (SDL_WaitEventTimeout(&event, 100))
+        // tooltips and blinking cursors alive; an animation asks for
+        // frames at display rate.
+        if (SDL_WaitEventTimeout(&event, uiState.animating ? 16 : 100))
             {
             do
                 {
@@ -191,6 +282,11 @@ int RunApplication(int argc, char** argv)
                 }
             while (SDL_PollEvent(&event));
             }
+        PumpLayoutDialog(uiState);
+        // A drag handed to another program has ended; a move took items
+        // out of whatever folder is showing.
+        DragOutcome dragOutcome;
+        if (PollDragOut(dragOutcome)) app::RefreshAll(state);
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)
             {
             SDL_Delay(50);
@@ -201,13 +297,22 @@ int RunApplication(int argc, char** argv)
         // Between frames only: ScaleAllSizes is not idempotent and a
         // mid-frame metric change leaves the rest of the frame inconsistent.
         ui::PumpAppearance(state.settings.themeIndex, state.settings.uiScale, uiState.dpiScale);
+        ui::fonts::Apply(state.settings.fontFamily, state.settings.fontSize);
 
         app::TickAppState(state);
+        app::SaveAppStateIfChanged(state);
 
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         ui::DrawFrame(state, uiState);
+        ui::SaveSessionIfChanged(state, uiState, false);
+        // While a drag is out over other programs the window's cursor is
+        // the drag's cursor (X11 shows it for the whole implicit grab), so
+        // it says whether the program under it would take the drop.
+        bool dragAccepted = false;
+        if (DragOutInProgress(dragAccepted))
+            ImGui::SetMouseCursor(dragAccepted ? ImGuiMouseCursor_Hand : ImGuiMouseCursor_NotAllowed);
         ImGui::Render();
 
         const ImVec4& bg = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
@@ -217,10 +322,22 @@ int RunApplication(int argc, char** argv)
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
         SDL_RenderPresent(renderer);
 
-        // An in-app drag crossed the window edge: hand it to OLE so Explorer
-        // and other programs can take it. DoDragDrop blocks until the drop;
-        // the button-up happens while OLE has the mouse, so ImGui is told
-        // about it afterwards or it would keep dragging.
+        if (uiState.fileDialogRequest != ui::FileDialog::None)
+            {
+            if (!uiState.fileDialogOpen)
+                {
+                uiState.fileDialogOpen = true;
+                ShowLayoutDialog(window, uiState.fileDialogRequest, state,
+                                 uiState.extractArchives.empty() ? std::string() : app::ParentPath(uiState.extractArchives[0]));
+                }
+            uiState.fileDialogRequest = ui::FileDialog::None;
+            }
+
+        // An in-app drag crossed the window edge: hand it to the desktop so
+        // Explorer, a file manager, a browser or any other program can take
+        // it. From here the button-up belongs to the desktop's drag (OLE
+        // blocks until it; X11 and Wayland run alongside this loop), so
+        // ImGui is told now or it would keep dragging.
         if (uiState.externalDragRequested)
             {
             uiState.externalDragRequested = false;
@@ -228,12 +345,13 @@ int RunApplication(int argc, char** argv)
             uiState.dragPaths.clear();
             ImGui::ClearDragDrop();
             io.AddMouseButtonEvent(0, false);
-            DragOutcome outcome;
             std::string error;
-            if (!DragFilesOut(paths, outcome, error)) state.statusMessage = error;
-            app::RefreshAll(state);
+            if (!StartDragOut(paths, error)) state.statusMessage = error;
             }
         }
+
+    // The views as they were left, for the next start.
+    ui::SaveSessionIfChanged(state, uiState, true);
 
     // Window geometry goes back into settings so the next launch opens the
     // same way.
@@ -242,8 +360,12 @@ int RunApplication(int argc, char** argv)
     if (!state.settings.windowMaximized)
         SDL_GetWindowSize(window, &state.settings.windowWidth, &state.settings.windowHeight);
     app::SaveAppState(state);
+    ShutdownDragOut();
 
     app::treescan::Shutdown();           // joins the folder-walking thread
+    app::foldersize::Shutdown();         // and the folder-measuring one
+    app::programscan::Shutdown();        // and the program-finding one
+    app::extractjob::Shutdown();         // and the archive one, cancelling what it was unpacking
     ui::thumbnails::Shutdown();          // joins the decoder thread first
     ImGui_ImplSDLRenderer3_Shutdown();   // destroys the GPU side of every texture, ours included
     ui::textures::ReleaseAll();
