@@ -14,6 +14,8 @@
 #include <sys/param.h>
 #include <sys/resource.h>
 #include <dirent.h>
+#include <map>
+#include <mutex>
 
 namespace platform
 {
@@ -30,6 +32,13 @@ bool NSResult(bool ok, NSError* failure, std::string& error)
     error = ok ? "" : (failure ? failure.localizedDescription.UTF8String : "The operation failed.");
     return ok;
 }
+// Where each item this process sent to the Trash landed, newest last, keyed
+// by the path it came from. The Finder's own record of that lives in the
+// Trash's .DS_Store, which nothing public reads, so undo restores what this
+// session trashed.
+std::mutex g_trashedMutex;
+std::map<std::string, std::vector<std::string>> g_trashed;
+
 NSURL* FileURL(const std::string& path)
 {
     NSString* text = [NSString stringWithUTF8String:path.c_str()];
@@ -249,9 +258,15 @@ bool MoveToRecycleBin(const std::vector<std::string>& paths, std::string& error)
             NSURL* url = FileURL(path);
             if (!url) { error = "Invalid path."; return false; }
             NSError* failure = nil;
+            NSURL* landed = nil;
             const bool ok = [NSFileManager.defaultManager trashItemAtURL:url
-                                                        resultingItemURL:nil error:&failure];
+                                                        resultingItemURL:&landed error:&failure];
             if (!NSResult(ok, failure, error)) return false;
+            if (landed.path)
+                {
+                std::lock_guard lock(g_trashedMutex);
+                g_trashed[path].push_back(landed.path.UTF8String);
+                }
             }
         return true;
         }
@@ -304,11 +319,45 @@ void LowerCurrentThreadPriority()
 }
 bool RestoreFromRecycleBin(const std::string& originalPath, std::string& error)
 {
-    // The Finder keeps where an item came from in the Trash's .DS_Store,
-    // which nothing public reads; Put Back in the Finder does it.
-    (void)originalPath;
-    error = "Restoring from the Trash isn't available here yet. Use Put Back in the Finder.";
-    return false;
+    if (PathExists(originalPath))
+        { error = "An item named '" + fs::path(originalPath).filename().string() + "' already exists."; return false; }
+    const fs::path parent = fs::path(originalPath).parent_path();
+    if (!IsDirectory(parent.string())) { error = "The folder '" + parent.string() + "' no longer exists."; return false; }
+
+    // The newest deletion of that path that is still in the Trash wins: the
+    // same name may have been deleted more than once, and the Trash may have
+    // been emptied or the item put back since.
+    std::string trashed;
+    {
+        std::lock_guard lock(g_trashedMutex);
+        auto it = g_trashed.find(originalPath);
+        while (it != g_trashed.end() && !it->second.empty())
+            {
+            std::string candidate = std::move(it->second.back());
+            it->second.pop_back();
+            if (PathExists(candidate)) { trashed = std::move(candidate); break; }
+            }
+        if (it != g_trashed.end() && it->second.empty()) g_trashed.erase(it);
+    }
+    if (trashed.empty())
+        {
+        error = "'" + fs::path(originalPath).filename().string() +
+                "' is no longer in the Trash, or was not put there by Davesplorer. Use Put Back in the Finder.";
+        return false;
+        }
+    @autoreleasepool
+        {
+        NSError* failure = nil;
+        const bool ok = [NSFileManager.defaultManager moveItemAtURL:FileURL(trashed)
+                                                              toURL:FileURL(originalPath) error:&failure];
+        if (!ok)
+            {
+            // Leave the record so a later attempt can still find it.
+            std::lock_guard lock(g_trashedMutex);
+            g_trashed[originalPath].push_back(trashed);
+            }
+        return NSResult(ok, failure, error);
+        }
 }
 bool CopyPaths(const std::vector<std::string>& sources, const std::string& dest, bool unique, std::string& error)
 { return Transfer(sources, dest, false, unique, error); }

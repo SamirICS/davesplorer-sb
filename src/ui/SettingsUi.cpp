@@ -22,7 +22,9 @@ namespace
 
 constexpr const char* kSettingsWindow = "Settings###settings";
 
+#ifdef __linux__
 const char* const kDoubleClickNames[] = { "Ask", "Extract here", "Extract to its own folder", "Open with default program" };
+#endif
 
 float Scaled(float px)
 {

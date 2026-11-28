@@ -389,6 +389,13 @@ if(WIN32)
     # Windows has no rpath: the tests get their own copy of PDFium.
     add_custom_command(TARGET davesplorer_unit_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:pdfium>" "${DSP_TEST_DIR}")
+elseif(APPLE)
+    # The macOS dylib names itself "./libpdfium.dylib"; point the tests at
+    # the downloaded copy so they load from any working directory.
+    foreach(dsp_test davesplorer_unit_tests davesplorer_e2e_tests)
+        add_custom_command(TARGET ${dsp_test} POST_BUILD
+            COMMAND install_name_tool -change "./libpdfium.dylib" "$<TARGET_FILE:pdfium>" "$<TARGET_FILE:${dsp_test}>")
+    endforeach()
 endif()
 
 if(NOT WIN32)
