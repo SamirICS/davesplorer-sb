@@ -14,6 +14,9 @@
 #include <sys/param.h>
 #include <sys/resource.h>
 #include <dirent.h>
+#include <mach-o/loader.h>
+#include <mach-o/fat.h>
+#include <libkern/OSByteOrder.h>
 #include <map>
 #include <mutex>
 
@@ -118,6 +121,7 @@ bool ListDirectory(const std::string& path, std::vector<FileEntry>& out, std::st
         e.isReadOnly = access(e.path.c_str(), W_OK) != 0;
         e.size = e.isDirectory ? 0 : (uint64_t)st.st_size;
         e.modified = st.st_mtime;
+        e.isExecutable = !e.isDirectory && access(e.path.c_str(), X_OK) == 0;
         if (!e.isDirectory)
             {
             e.extension = ToLowerAscii(it->path().extension().string());
@@ -273,7 +277,87 @@ bool MoveToRecycleBin(const std::vector<std::string>& paths, std::string& error)
 }
 bool IsElfProgram(const std::string&) { return false; }
 
-std::string FolderIdentity(const std::string&) { return {}; }
+namespace
+{
+// The Mach-O header at offset in fd is an executable (MH_EXECUTE), not a
+// library, bundle, object or debug-symbol file.
+bool MachOExecutableAt(int fd, off_t offset)
+{
+    mach_header h{};
+    if (pread(fd, &h, sizeof(h), offset) != (ssize_t)sizeof(h)) return false;
+    uint32_t type;
+    if (h.magic == MH_MAGIC || h.magic == MH_MAGIC_64) type = h.filetype;
+    else if (h.magic == MH_CIGAM || h.magic == MH_CIGAM_64) type = OSSwapInt32(h.filetype);
+    else return false;
+    return type == MH_EXECUTE;
+}
+}
+
+bool IsProgramFile(const std::string& path)
+{
+    // Non-blocking, so a FIFO with the execute bit cannot hang the open.
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0) return false;
+    struct stat st{};
+    uint32_t magic = 0;
+    bool program = false;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && pread(fd, &magic, 4, 0) == 4)
+        {
+        if (magic == FAT_CIGAM || magic == FAT_CIGAM_64)
+            {
+            // A universal binary: the fat header is big-endian. Java class
+            // files share its magic but carry a version (45 or more) where
+            // the slice count goes, so a sane count is part of the test.
+            fat_header fh{};
+            if (pread(fd, &fh, sizeof(fh), 0) == (ssize_t)sizeof(fh))
+                {
+                const uint32_t n = OSSwapBigToHostInt32(fh.nfat_arch);
+                if (n >= 1 && n <= 16)
+                    {
+                    uint64_t offset = 0;
+                    if (magic == FAT_CIGAM_64)
+                        {
+                        fat_arch_64 a{};
+                        if (pread(fd, &a, sizeof(a), sizeof(fh)) == (ssize_t)sizeof(a)) offset = OSSwapBigToHostInt64(a.offset);
+                        }
+                    else
+                        {
+                        fat_arch a{};
+                        if (pread(fd, &a, sizeof(a), sizeof(fh)) == (ssize_t)sizeof(a)) offset = OSSwapBigToHostInt32(a.offset);
+                        }
+                    program = offset != 0 && MachOExecutableAt(fd, (off_t)offset);
+                    }
+                }
+            }
+        else program = MachOExecutableAt(fd, 0);
+        }
+    close(fd);
+    return program;
+}
+
+bool AppBundleProgram(const std::string& path, uint64_t& size, int64_t& modified)
+{
+    if (path.size() < 5 || strcasecmp(path.c_str() + path.size() - 4, ".app") != 0) return false;
+    @autoreleasepool
+        {
+        NSString* text = [NSString stringWithUTF8String:path.c_str()];
+        NSBundle* bundle = text ? [NSBundle bundleWithPath:text] : nil;
+        NSString* executable = bundle.executablePath;
+        if (!executable) return false;
+        struct stat st{};
+        if (stat(executable.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+        size = (uint64_t)st.st_size;
+        modified = st.st_mtime;
+        return true;
+        }
+}
+
+std::string FolderIdentity(const std::string& path)
+{
+    struct stat st{};
+    if (stat(path.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return {};
+    return std::to_string((unsigned long long)st.st_dev) + ":" + std::to_string((unsigned long long)st.st_ino);
+}
 bool ListSizes(const std::string& path, std::vector<SizeChild>& out)
 {
     out.clear();

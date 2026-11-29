@@ -103,6 +103,7 @@ void DrawRowMenu(app::AppState& state, UiState& ui, const app::Program& p)
         state.tabs[(size_t)index].selectOnLoad = p.name;
         }
     if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(p.path.c_str());
+#ifdef __linux__
     if (ImGui::MenuItem(pinned ? "Unpin from dash" : "Pin to dash", nullptr, false, canPin))
         {
         std::string error;
@@ -110,6 +111,9 @@ void DrawRowMenu(app::AppState& state, UiState& ui, const app::Program& p)
         if (ok) ui.pinQueryPinned = !pinned;
         else ShowError(ui, error);
         }
+#else
+    (void)pinned;
+#endif
 }
 
 // Every folder open or closed, including those a scan has yet to find.

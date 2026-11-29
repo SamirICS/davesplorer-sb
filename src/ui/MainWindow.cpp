@@ -405,7 +405,7 @@ void DrawMenuBar(app::AppState& state, UiState& ui)
         ImGui::Separator();
         if (ImGui::MenuItem("Expand all subfolders", "Ctrl+Shift+E", tab.expandAll, !tab.path.empty()))
             app::SetExpandAll(tab, s, !tab.expandAll);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
         if (ImGui::MenuItem("Programs in this folder", "Ctrl+Shift+P", false, !tab.path.empty()))
             OpenProgramsView(state, ui, tab.path);
 #endif
@@ -536,7 +536,7 @@ void HandleGlobalShortcuts(app::AppState& state, UiState& ui)
     if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_RightArrow)) RequestSplitView(ui, tab.id, ImGuiDir_Right);
     if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_DownArrow)) RequestSplitView(ui, tab.id, ImGuiDir_Down);
     if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_E)) app::SetExpandAll(tab, state.settings, !tab.expandAll);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     if (chord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P) && !tab.path.empty()) OpenProgramsView(state, ui, tab.path);
 #endif
     if (chord(ImGuiMod_Alt | ImGuiKey_LeftArrow)) ViewBack(ui, tab);

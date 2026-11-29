@@ -235,6 +235,8 @@ bool PathExists(const std::string& path)
 }
 
 bool IsElfProgram(const std::string&) { return false; }
+bool IsProgramFile(const std::string&) { return false; }
+bool AppBundleProgram(const std::string&, uint64_t&, int64_t&) { return false; }
 
 std::string FolderIdentity(const std::string&) { return {}; }
 

@@ -114,6 +114,19 @@ void RunWalk(Walk& walk)
                 // link to another disk) only where its identity can be
                 // told, since that is what stops a loop.
                 if (SkipFolderForPrograms(e.name, cargoProfile)) continue;
+                // An application bundle (macOS) is one program, listed by
+                // the bundle's name and never walked into.
+                {
+                Program p;
+                if (!e.isReparsePoint && platform::AppBundleProgram(e.path, p.size, p.modified))
+                    {
+                    p.path = e.path;
+                    p.name = e.name;
+                    PlaceProgram(walk.root, p);
+                    batch.push_back(std::move(p));
+                    continue;
+                    }
+                }
                 if (e.isReparsePoint && platform::FolderIdentity(e.path).empty()) continue;
                 if (depth + 1 > kMaxProgramDepth) truncated = true;
                 else if (e.isReparsePoint) stack.push_front({ e.path, depth + 1, cargoProfile });
@@ -123,7 +136,7 @@ void RunWalk(Walk& walk)
             // A linked program is the same program listed twice.
             if (e.isReparsePoint) continue;
             if (!e.isExecutable || (folder.inCargoProfile && IsCargoHashedCopy(e.name))) continue;
-            if (!platform::IsElfProgram(e.path)) continue;
+            if (!platform::IsProgramFile(e.path)) continue;
             Program p;
             p.path = e.path;
             p.name = e.name;
@@ -236,6 +249,9 @@ bool SkipFolderForPrograms(const std::string& name, bool inCargoProfile)
     };
     for (const char* s : kSkip)
         if (name == s) return true;
+    // Xcode's debug symbols beside a build: a copy of every program's
+    // DWARF, never a program itself.
+    if (name.size() > 5 && name.compare(name.size() - 5, 5, ".dSYM") == 0) return true;
     return false;
 }
 

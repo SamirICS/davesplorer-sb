@@ -2,6 +2,11 @@
 #import <AppKit/AppKit.h>
 #import <QuickLookThumbnailing/QuickLookThumbnailing.h>
 #include <filesystem>
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace platform
 {
@@ -72,9 +77,53 @@ bool OpenTerminalAt(const std::string& dir, std::string& error)
 }
 bool RunInTerminal(const std::string& path, std::string& error)
 {
-    (void)path;
-    error = "Running in a terminal isn't available here yet.";
-    return false;
+    // Terminal runs a .command file it is handed. The program goes in as
+    // $1 of a fixed script, never as text a shell parses: the script only
+    // holds the path inside single quotes, with any quote in it escaped.
+    // Once the program exits the script says how and leaves a shell open
+    // in the program's folder. It deletes itself first.
+    namespace fs = std::filesystem;
+    std::string program = path;
+    if (fs::path(path).extension() == ".app")
+        {
+        @autoreleasepool
+            {
+            NSString* text = [NSString stringWithUTF8String:path.c_str()];
+            NSString* executable = text ? [NSBundle bundleWithPath:text].executablePath : nil;
+            if (!executable) { error = "'" + path + "' has no program inside it."; return false; }
+            program = executable.fileSystemRepresentation;
+            }
+        }
+    auto quoted = [](const std::string& s) {
+        std::string q = "'";
+        for (char c : s) q += c == '\'' ? std::string("'\\''") : std::string(1, c);
+        return q + "'";
+    };
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec);
+    if (ec) { error = ec.message(); return false; }
+    char name[] = "davesplorer-run-XXXXXX.command";
+    std::string scriptPath = (dir / name).string();
+    const int fd = mkstemps(scriptPath.data(), 8);
+    if (fd < 0) { error = std::strerror(errno); return false; }
+    const std::string script =
+        "#!/bin/sh\nrm -f -- \"$0\"\nset -- " + quoted(program) + "\n"
+        "cd -- \"$(dirname -- \"$1\")\" && \"$1\"; s=$?; echo; echo \"[exited with status $s]\"; exec \"${SHELL:-/bin/sh}\" -l\n";
+    const bool written = write(fd, script.data(), script.size()) == (ssize_t)script.size();
+    fchmod(fd, 0700);
+    close(fd);
+    if (!written) { unlink(scriptPath.c_str()); error = "Could not write the launch script."; return false; }
+    @autoreleasepool
+        {
+        NSTask* task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
+        task.arguments = @[@"-a", @"Terminal", @"--", [NSString stringWithUTF8String:scriptPath.c_str()]];
+        NSError* failure = nil;
+        if ([task launchAndReturnError:&failure]) { error.clear(); return true; }
+        unlink(scriptPath.c_str());
+        error = failure ? failure.localizedDescription.UTF8String : "Could not open Terminal.";
+        return false;
+        }
 }
 bool RunExecutable(const std::string& path, const std::string& workingDir, std::string& error)
 {

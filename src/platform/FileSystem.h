@@ -24,7 +24,7 @@ struct FileEntry
     bool         isSystem = false;
     bool         isReadOnly = false;
     bool         isReparsePoint = false;
-    bool         isExecutable = false;  // a program this user can run; only the Linux listing fills it in
+    bool         isExecutable = false;  // a program this user can run; only the Linux and macOS listings fill it in
 };
 
 struct DriveInfo
@@ -74,9 +74,19 @@ bool IsDirectory(const std::string& path);
 // caller has checked the execute bit already. False on other platforms.
 bool IsElfProgram(const std::string& path);
 
+// A compiled program for this OS, as the Programs view lists it: an ELF
+// program on Linux (IsElfProgram), a Mach-O executable on macOS. The caller
+// has checked the execute bit already. False on Windows.
+bool IsProgramFile(const std::string& path);
+
+// macOS: whether a folder is an application bundle (Name.app with its
+// program in Contents/MacOS), and if so that program's size and build time.
+// Always false elsewhere.
+bool AppBundleProgram(const std::string& path, uint64_t& size, int64_t& modified);
+
 // What a folder is, whatever path reached it: two paths with the same
 // identity are the same folder (a link and its target, say). Empty when it
-// cannot be told, and always on platforms other than Linux.
+// cannot be told, and always on Windows.
 std::string FolderIdentity(const std::string& path);
 
 // One entry as the folder-size walk sees it: no type name, no wide string,

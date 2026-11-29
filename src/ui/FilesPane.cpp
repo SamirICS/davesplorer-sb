@@ -388,7 +388,7 @@ void DrawRowContextMenu(app::AppState& state, UiState& ui, int tabIndex)
         OpenView(state, ui, focusedPath);
         return;
         }
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     if (ImGui::MenuItem("Show programs under here", nullptr, false, focusedIsFolder)) OpenProgramsView(state, ui, focusedPath);
 #endif
     // The two ways to open an image, PDF, Markdown or text file, both always on
@@ -428,6 +428,7 @@ void DrawRowContextMenu(app::AppState& state, UiState& ui, int tabIndex)
         }
     // The dash, unlike Run, acts on the focused item alone: one label cannot
     // honestly say "pin" and "unpin" at once for a mixed selection.
+#ifdef __linux__
     if (ImGui::MenuItem(pinned ? "Unpin from dash" : "Pin to dash", nullptr, false, canPin))
         {
         std::string error;
@@ -436,6 +437,10 @@ void DrawRowContextMenu(app::AppState& state, UiState& ui, int tabIndex)
         if (ok) ui.pinQueryPinned = !pinned;
         else ShowError(ui, error);
         }
+#else
+    (void)pinned;
+    (void)canPin;
+#endif
     if (ImGui::MenuItem("Open with default program", nullptr, false, tab.focused >= 0 && !focusedIsFolder))
         {
         std::string error;
@@ -500,7 +505,7 @@ void DrawBackgroundContextMenu(app::AppState& state, UiState& ui, app::Tab& tab)
     if (ImGui::MenuItem("Select all", "Ctrl+A")) app::SelectAll(tab);
     ImGui::Separator();
     if (ImGui::MenuItem("Refresh", "F5")) app::Rescan(tab);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     if (ImGui::MenuItem("Show programs in this folder", "Ctrl+Shift+P", false, inFolder)) OpenProgramsView(state, ui, tab.path);
 #endif
     if (ImGui::MenuItem("Open terminal here", nullptr, false, inFolder))

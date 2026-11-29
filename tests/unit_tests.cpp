@@ -312,6 +312,74 @@ void TestUnixFileSystem()
 }
 #endif
 
+#ifdef __APPLE__
+// The Programs view on macOS: Mach-O executables and application bundles,
+// not scripts, Java classes, debug symbols or what is inside a bundle.
+void TestMacProgramScan()
+{
+    namespace fs = std::filesystem;
+    TempDir tmp("macprograms");
+    const std::string machO = "/usr/bin/true";   // a universal binary
+    CHECK(platform::PathExists(machO));
+    auto place = [&](const std::string& rel) {
+        const fs::path dest = fs::path(tmp.path) / rel;
+        fs::create_directories(dest.parent_path());
+        fs::copy_file(machO, dest, fs::copy_options::overwrite_existing);
+        fs::permissions(dest, fs::perms::owner_all);
+        return dest.string();
+    };
+    const std::string tool = place("proj/build/tool");
+    place("proj/build/tool.dSYM/Contents/Resources/DWARF/tool");
+    place("proj/build/Viewer.app/Contents/MacOS/Viewer");
+    tmp.file("proj/build/Viewer.app/Contents/Info.plist",
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>"
+             "<key>CFBundleExecutable</key><string>Viewer</string>"
+             "<key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n");
+    const std::string bundle = app::JoinPath(tmp.path, "proj/build/Viewer.app");
+    const std::string script = tmp.file("proj/run.sh", "#!/bin/sh\necho hi\n");
+    fs::permissions(script, fs::perms::owner_all);
+    // A Java class file shares a universal binary's magic number.
+    const std::string java = tmp.file("proj/Main.class", "\xca\xfe\xba\xbe\x00\x00\x00\x34 padding padding padding");
+    fs::permissions(java, fs::perms::owner_all);
+
+    CHECK(platform::IsProgramFile(tool));
+    CHECK(!platform::IsProgramFile(script));
+    CHECK(!platform::IsProgramFile(java));
+    CHECK(!platform::IsProgramFile(app::JoinPath(tmp.path, "proj")));
+    uint64_t size = 0;
+    int64_t modified = 0;
+    CHECK(platform::AppBundleProgram(bundle, size, modified));
+    CHECK(size > 0 && modified > 0);
+    CHECK(!platform::AppBundleProgram(app::JoinPath(tmp.path, "proj/build"), size, modified));
+
+    std::vector<platform::FileEntry> entries;
+    std::string error;
+    CHECK(platform::ListDirectory(app::JoinPath(tmp.path, "proj/build"), entries, error));
+    for (const platform::FileEntry& e : entries)
+        if (e.name == "tool") CHECK(e.isExecutable);
+
+    app::AppState state;
+    CHECK_EQ(app::OpenProgramsView(state, tmp.path), 0);
+    for (int i = 0; i < 4000 && state.programViews[0].scanning; ++i)
+        {
+        app::TickAppState(state);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    const app::ProgramsView& view = state.programViews[0];
+    CHECK(!view.scanning);
+    CHECK_EQ(view.programs.size(), (size_t)2);
+    bool sawTool = false, sawBundle = false;
+    for (const app::Program& p : view.programs)
+        {
+        if (p.path == tool) sawTool = true;
+        if (p.path == bundle) { sawBundle = true; CHECK_EQ(p.name, "Viewer.app"); CHECK(p.size > 0); }
+        }
+    CHECK(sawTool);
+    CHECK(sawBundle);
+    app::CloseProgramsView(state, 0);
+}
+#endif
+
 #ifdef __linux__
 void TestLinuxExecutables()
 {
@@ -2704,6 +2772,9 @@ int main()
     TestProgramScan();
     TestLinuxDashPinning();
     TestExtract();
+#endif
+#ifdef __APPLE__
+    TestMacProgramScan();
 #endif
     TestSettings();
     TestNavigationAndListing();

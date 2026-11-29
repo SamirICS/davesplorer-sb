@@ -122,6 +122,8 @@ bool IsElfProgram(const std::string& path)
     close(fd);
     return program;
 }
+bool IsProgramFile(const std::string& path) { return IsElfProgram(path); }
+bool AppBundleProgram(const std::string&, uint64_t&, int64_t&) { return false; }
 std::string FolderIdentity(const std::string& path)
 {
     struct stat st{};

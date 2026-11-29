@@ -1400,7 +1400,7 @@ void RegisterTests(ImGuiTestEngine* e)
         IM_CHECK(fx.state.fileViews.empty());
     };
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     // A program in the folder: the context menu offers Run for it and not
     // for a text file, and running it starts it in the folder it lives in.
     t = IM_REGISTER_TEST(e, "explorer", "run_executable_from_context_menu");
@@ -1433,13 +1433,18 @@ void RegisterTests(ImGuiTestEngine* e)
 
         // The marker is written to the working directory the program was
         // given, which is the folder being shown.
+        // macOS checks a new executable before its first run, which can
+        // take seconds, so the wait is generous.
         const std::string marker = app::JoinPath(fx.root, "ran.txt");
-        for (int i = 0; i < 200 && !platform::PathExists(marker); ++i) ctx->SleepNoSkip(0.01f, 0.01f);
+        for (int i = 0; i < 1000 && !platform::PathExists(marker); ++i)
+            {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            ctx->Yield();
+            }
         IM_CHECK(platform::PathExists(marker));
         IM_CHECK(fx.ui.dialogMessage.empty());
     };
 
-#ifdef __linux__
     t = IM_REGISTER_TEST(e, "explorer", "programs_view_lists_and_opens_folder");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         Fixture& fx = *g_fx;
@@ -1537,6 +1542,7 @@ void RegisterTests(ImGuiTestEngine* e)
     };
 #endif
 
+#ifdef __linux__
     // The dash: pinning a program from the context menu, and the entry
     // turning into its own way back out. Runs only against the isolated
     // GSettings backend ctest provides, never a real desktop's dash.
