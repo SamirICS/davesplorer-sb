@@ -208,7 +208,7 @@ entry is greyed out everywhere else, including KDE Plasma, Windows and macOS.
   their first 128 MB. An edit saved elsewhere shows within a second, and a
   view scrolled to the end stays there, so a growing log can be watched.
   **View > Open text files in Davesplorer** turns the double-click off.
-- **Extract archives** (Linux): right-click an archive for "Extract here",
+- **Extract archives** (Linux and macOS): right-click an archive for "Extract here",
   "Extract to "name/"" or "Extract to..." (a folder of your choosing);
   double-click asks which, or opens it with its program, until told what
   to do every time (**View > Double-click on an archive**). ZIP (with a
@@ -374,10 +374,12 @@ cross module boundaries as `bool` plus an error string, never as exceptions.
 ## macOS
 
 Requires the Xcode command line tools (`xcode-select --install`) plus CMake
-3.24+ and Ninja; with Homebrew, `brew install cmake ninja`. Nothing else: the
-platform layer is Objective-C++ against Foundation, AppKit and
+3.24+, Ninja and libarchive; with Homebrew, `brew install cmake ninja libarchive`.
+The rest of the platform layer is Objective-C++ against Foundation, AppKit and
 UniformTypeIdentifiers, which ship with the system. The first configure
-downloads SDL3, Dear ImGui, and the test engine.
+downloads SDL3, Dear ImGui, and the test engine. `brew install sevenzip` is
+optional: with it, archives libarchive cannot open extract too. The app links
+Homebrew's libarchive, so it runs on Macs that have it installed.
 
 ```sh
 ./build.sh                         # configure, build, and run both test suites

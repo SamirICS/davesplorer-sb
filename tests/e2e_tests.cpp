@@ -1799,7 +1799,7 @@ void RegisterTests(ImGuiTestEngine* e)
         ctx->Yield(2);
     };
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     // Extracting: the menu offers it for archives only, and Extract to
     // "name/" unpacks in the background into a folder, recorded for Undo.
     t = IM_REGISTER_TEST(e, "explorer", "extract_archive_from_context_menu");
@@ -1841,6 +1841,8 @@ void RegisterTests(ImGuiTestEngine* e)
         IM_CHECK(fx.ui.dialogMessage.empty());
     };
 
+#endif
+#ifdef __linux__
     // Vertical tabs: the pane lists its tabs down the side, "+" adds one
     // in the same pane and brings it to the front, and choosing an entry
     // brings that one back.
@@ -2136,6 +2138,8 @@ void RegisterTests(ImGuiTestEngine* e)
         ctx->Yield(3);
     };
 
+#endif
+#if defined(__linux__) || defined(__APPLE__)
     // Double-click asks; Extract here unpacks beside the archive.
     t = IM_REGISTER_TEST(e, "explorer", "extract_archive_double_click_asks");
     t->TestFunc = [](ImGuiTestContext* ctx) {

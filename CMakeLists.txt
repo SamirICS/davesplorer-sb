@@ -182,6 +182,18 @@ if(WIN32)
 elseif(APPLE)
     set(DSP_PLATFORM_DIR src/platform/macos)
     set(DSP_PLATFORM_EXT mm)
+    # macOS ships libarchive without its headers, so Homebrew's (keg-only)
+    # is the one built against: brew install libarchive.
+    find_path(LIBARCHIVE_INCLUDE_DIR archive.h
+        HINTS /opt/homebrew/opt/libarchive/include /usr/local/opt/libarchive/include NO_DEFAULT_PATH)
+    find_library(LIBARCHIVE_LIBRARY archive
+        HINTS /opt/homebrew/opt/libarchive/lib /usr/local/opt/libarchive/lib NO_DEFAULT_PATH)
+    if(NOT LIBARCHIVE_INCLUDE_DIR OR NOT LIBARCHIVE_LIBRARY)
+        message(FATAL_ERROR "libarchive not found: brew install libarchive")
+    endif()
+    add_library(dsp_libarchive INTERFACE IMPORTED)
+    target_include_directories(dsp_libarchive INTERFACE "${LIBARCHIVE_INCLUDE_DIR}")
+    target_link_libraries(dsp_libarchive INTERFACE "${LIBARCHIVE_LIBRARY}")
 else()
     set(DSP_PLATFORM_DIR src/platform/linux)
     set(DSP_PLATFORM_EXT cpp)
@@ -230,14 +242,14 @@ if(WIN32)
     target_sources(dsp_app PRIVATE src/platform/ArchiveUnsupported.cpp)
     target_link_libraries(dsp_app PUBLIC shell32 ole32 shlwapi gdi32)
 elseif(APPLE)
-    target_sources(dsp_app PRIVATE src/platform/ArchiveUnsupported.cpp)
-    target_link_libraries(dsp_app PUBLIC SDL3::SDL3-static
+    target_sources(dsp_app PRIVATE src/platform/ArchivePosix.cpp)
+    target_link_libraries(dsp_app PUBLIC dsp_libarchive SDL3::SDL3-static
         "-framework Foundation" "-framework AppKit" "-framework UniformTypeIdentifiers"
         "-framework QuickLookThumbnailing")
     target_compile_options(dsp_strict INTERFACE -Wall -Wextra -Wpedantic -Werror)
 else()
     target_sources(dsp_app PRIVATE src/platform/linux/DragOutX11.cpp src/platform/linux/DragOutWayland.cpp
-        src/platform/linux/Archive.cpp)
+        src/platform/ArchivePosix.cpp)
     target_link_libraries(dsp_app PUBLIC PkgConfig::GIO PkgConfig::DSP_DISPLAY PkgConfig::LIBARCHIVE SDL3::SDL3-static)
     target_compile_options(dsp_strict INTERFACE -Wall -Wextra -Wpedantic -Werror)
 endif()

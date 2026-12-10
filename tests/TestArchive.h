@@ -1,8 +1,8 @@
 // Archives made on the spot for the tests, with libarchive's writer, so no
-// binary fixtures live in the repository. Linux only, like extracting.
+// binary fixtures live in the repository. Linux and macOS, like extracting.
 #pragma once
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 
 #include <archive.h>
 #include <archive_entry.h>

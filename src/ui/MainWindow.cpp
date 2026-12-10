@@ -425,7 +425,7 @@ void DrawMenuBar(app::AppState& state, UiState& ui)
         ImGui::MenuItem("Open images in Davesplorer", nullptr, &s.openImagesInApp);
         ImGui::MenuItem("Open PDF and Markdown in Davesplorer", nullptr, &s.openDocumentsInApp);
         ImGui::MenuItem("Open text files in Davesplorer", nullptr, &s.openTextInApp);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
         if (ImGui::BeginMenu("Double-click on an archive"))
             {
             const char* names[] = { "Ask", "Extract here", "Extract to its own folder", "Open with default program" };

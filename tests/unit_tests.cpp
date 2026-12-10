@@ -603,11 +603,14 @@ int FavoriteCount(const std::string& id)
     return found;
 }
 
+#endif
+
 std::string ReadAll(const std::filesystem::path& p)
 {
     std::ifstream in(p);
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
+#ifdef __linux__
 
 // These pin and unpin for real. CMake hands the test process a memory
 // GSettings backend and a private XDG_DATA_HOME so that "for real" is never
@@ -2356,7 +2359,7 @@ void TestPdf()
 }
 } // namespace
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 // Extracting archives, against the real disk. The archives are written by
 // libarchive on the spot; 7-Zip's part runs only where 7-Zip is installed.
 void TestExtract()
@@ -2771,10 +2774,12 @@ int main()
     TestLinuxExecutables();
     TestProgramScan();
     TestLinuxDashPinning();
-    TestExtract();
 #endif
 #ifdef __APPLE__
     TestMacProgramScan();
+#endif
+#if defined(__linux__) || defined(__APPLE__)
+    TestExtract();
 #endif
     TestSettings();
     TestNavigationAndListing();

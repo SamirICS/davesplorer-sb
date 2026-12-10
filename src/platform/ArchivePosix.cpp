@@ -2,18 +2,24 @@
 #include "platform/Strings.h"
 #include <archive.h>
 #include <archive_entry.h>
-#include <glib.h>
+#include <fcntl.h>
 #include <poll.h>
+#include <spawn.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
+
+extern char** environ;
+
 namespace platform
 {
 namespace
@@ -143,17 +149,47 @@ bool Run7z(const std::vector<std::string>& args, const std::string& passphrase,
     for (std::string& s : argv) cargs.push_back(s.data());
     cargs.push_back(nullptr);
     // Names come back in UTF-8 whatever the user's locale.
-    gchar** env = g_environ_setenv(g_get_environ(), "LC_ALL", "C.UTF-8", TRUE);
-    GPid pid = 0;
-    int in = -1, out = -1, err = -1;
-    GError* e = nullptr;
-    const bool spawned = g_spawn_async_with_pipes(nullptr, cargs.data(), env, G_SPAWN_DO_NOT_REAP_CHILD, nullptr,
-                                                  nullptr, &pid, &in, &out, &err, &e);
-    g_strfreev(env);
-    if (!spawned)
+#ifdef __APPLE__
+    const char* utf8Locale = "LC_ALL=en_US.UTF-8";
+#else
+    const char* utf8Locale = "LC_ALL=C.UTF-8";
+#endif
+    std::vector<char*> env;
+    for (char** v = environ; v && *v; ++v)
+        if (std::strncmp(*v, "LC_ALL=", 7) != 0) env.push_back(*v);
+    env.push_back(const_cast<char*>(utf8Locale));
+    env.push_back(nullptr);
+    // Every end is close-on-exec; the child's copies on 0, 1 and 2 are not.
+    int pin[2] = {-1, -1}, pout[2] = {-1, -1}, perr[2] = {-1, -1};
+    auto closeAll = [&] {
+        for (int fd : {pin[0], pin[1], pout[0], pout[1], perr[0], perr[1]})
+            if (fd >= 0) close(fd);
+    };
+    if (pipe(pin) != 0 || pipe(pout) != 0 || pipe(perr) != 0)
         {
-        error = e ? e->message : "7-Zip could not be started.";
-        if (e) g_error_free(e);
+        closeAll();
+        error = "7-Zip could not be started.";
+        return false;
+        }
+    for (int fd : {pin[0], pin[1], pout[0], pout[1], perr[0], perr[1]}) fcntl(fd, F_SETFD, FD_CLOEXEC);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, pin[0], STDIN_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, pout[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, perr[1], STDERR_FILENO);
+    pid_t pid = 0;
+    const int spawnError = posix_spawn(&pid, cargs[0], &actions, nullptr, cargs.data(), env.data());
+    posix_spawn_file_actions_destroy(&actions);
+    close(pin[0]);
+    close(pout[1]);
+    close(perr[1]);
+    const int in = pin[1], out = pout[0], err = perr[0];
+    if (spawnError != 0)
+        {
+        close(in);
+        close(out);
+        close(err);
+        error = std::string("7-Zip could not be started: ") + std::strerror(spawnError);
         return false;
         }
     // One line, then end of input: a second prompt (a wrong passphrase)
@@ -195,7 +231,6 @@ bool Run7z(const std::vector<std::string>& args, const std::string& passphrase,
         }
     int status = 0;
     waitpid(pid, &status, 0);
-    g_spawn_close_pid(pid);
     exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 255;
     return true;
 }
@@ -331,7 +366,11 @@ bool Extract7z(const std::string& path, const std::string& destDir, const std::s
 bool NeedSevenZip(ArchiveFailure& why, std::string& error)
 {
     why = ArchiveFailure::Needs7zip;
+#ifdef __APPLE__
+    error = "This archive needs 7-Zip, which is not installed:\nbrew install sevenzip";
+#else
     error = "This archive needs 7-Zip, which is not installed:\nsudo apt install 7zip";
+#endif
     return false;
 }
 
@@ -339,13 +378,27 @@ bool NeedSevenZip(ArchiveFailure& why, std::string& error)
 
 std::string SevenZipProgram()
 {
+    // Homebrew's folders too: an app started from the Finder or the Dock
+    // gets a PATH without them.
+    std::string path = std::getenv("PATH") ? std::getenv("PATH") : "";
+#ifdef __APPLE__
+    path += ":/opt/homebrew/bin:/usr/local/bin";
+#endif
     for (const char* name : {"7zz", "7z", "7za"})
-        if (char* found = g_find_program_in_path(name))
+        {
+        size_t start = 0;
+        while (start <= path.size())
             {
-            std::string path = found;
-            g_free(found);
-            return path;
+            const size_t end = std::min(path.find(':', start), path.size());
+            const std::string dir = path.substr(start, end - start);
+            start = end + 1;
+            if (dir.empty()) continue;
+            const std::string candidate = dir + "/" + name;
+            struct stat st{};
+            if (stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) && access(candidate.c_str(), X_OK) == 0)
+                return candidate;
             }
+        }
     return {};
 }
 

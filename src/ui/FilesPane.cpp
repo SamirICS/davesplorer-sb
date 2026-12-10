@@ -52,7 +52,7 @@ bool OpenEntryHere(app::AppState& state, UiState& ui, int tabIndex, int entryInd
         NavigateView(ui, state.tabs[(size_t)tabIndex], e.path);
         return true;
         }
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     if (!e.isDirectory && app::IsArchiveName(e.name))
         switch (state.settings.archiveDoubleClick)
             {
@@ -394,7 +394,7 @@ void DrawRowContextMenu(app::AppState& state, UiState& ui, int tabIndex)
     // The two ways to open an image, PDF, Markdown or text file, both always on
     // offer whatever the double-click preference says.
     if (ImGui::MenuItem("View in Davesplorer", nullptr, false, focusedIsViewable)) OpenFileView(state, ui, focusedPath);
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     // Offered when everything selected is an archive, and then for all of
     // them at once.
     std::vector<std::string> archives;

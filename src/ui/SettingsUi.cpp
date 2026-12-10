@@ -22,7 +22,7 @@ namespace
 
 constexpr const char* kSettingsWindow = "Settings###settings";
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 const char* const kDoubleClickNames[] = { "Ask", "Extract here", "Extract to its own folder", "Open with default program" };
 #endif
 
@@ -64,7 +64,7 @@ void DrawSettingsMenu(app::AppState& state, UiState& ui)
 {
     if (!ImGui::BeginMenu("Settings")) return;
     app::Settings& s = state.settings;
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     ImGui::MenuItem((MoveOriginalsLabel(s) + "###moveoriginals").c_str(), nullptr, &s.moveOriginals);
     ImGui::MenuItem("Also extract archives found inside", nullptr, &s.extractNested);
     ImGui::Separator();
@@ -134,7 +134,7 @@ void DrawSettingsWindow(app::AppState& state, UiState& ui)
     MutedText("Measures every folder a view shows, in the background. Network drives are left out;\n"
               "right-click > Calculate size measures one folder at any time.");
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     SectionHeading("Extracting archives");
     ImGui::Checkbox("Move the archive into a folder beside it once extracted", &s.moveOriginals);
     ImGui::BeginDisabled(!s.moveOriginals);
