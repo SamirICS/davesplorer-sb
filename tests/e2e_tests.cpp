@@ -1155,6 +1155,7 @@ void RegisterTests(ImGuiTestEngine* e)
     t->TestFunc = [](ImGuiTestContext* ctx) {
         Fixture& fx = *g_fx;
         GoToScratch(ctx, fx);
+        fx.state.settings.openDocumentsInApp = true;   // the default program otherwise
         WriteFile(app::JoinPath(fx.root, "README.md"), "# Read me\n\nThe fox and the other fox.\n\n- [ ] a task\n\n```\nfox in code\n```\n");
         WriteFile(app::JoinPath(fx.root, "NOTES.md"), "# Notes\n");
         app::Refresh(fx.state.active());
@@ -1342,6 +1343,7 @@ void RegisterTests(ImGuiTestEngine* e)
     t->TestFunc = [](ImGuiTestContext* ctx) {
         Fixture& fx = *g_fx;
         GoToScratch(ctx, fx);
+        fx.state.settings.openDocumentsInApp = true;   // the default program otherwise
         WriteFile(app::JoinPath(fx.root, "doc.pdf"), testpdf::Make().c_str());
         app::Refresh(fx.state.active());
         ctx->Yield(3);
@@ -1385,6 +1387,7 @@ void RegisterTests(ImGuiTestEngine* e)
     t->TestFunc = [](ImGuiTestContext* ctx) {
         Fixture& fx = *g_fx;
         GoToScratch(ctx, fx);
+        fx.state.settings.openDocumentsInApp = true;   // the default program otherwise
         WriteFile(app::JoinPath(fx.root, "broken.pdf"), "this is not a PDF");
         app::Refresh(fx.state.active());
         ctx->Yield(3);

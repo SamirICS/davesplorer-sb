@@ -1367,7 +1367,10 @@ void TestImage()
     // The preferences round-trip through settings; a thumbnail size the
     // menu does not offer is ignored.
     Settings s;
+    CHECK(!s.openImagesInApp);   // double-click goes to the default program
+    ApplySettingLine(s, "open_images_in_app", "1");
     CHECK(s.openImagesInApp);
+    CHECK(SerializeSettings(s).find("open_images_in_app=1") != std::string::npos);
     ApplySettingLine(s, "open_images_in_app", "0");
     CHECK(!s.openImagesInApp);
     CHECK(SerializeSettings(s).find("open_images_in_app=0") != std::string::npos);
@@ -2026,11 +2029,11 @@ void TestTextFile()
     FileViewKind kind{};
     CHECK(ViewableInApp("py", kind) && kind == FileViewKind::Text);
     CHECK(ViewableInApp("md", kind) && kind == FileViewKind::Markdown);
-    CHECK(OpensInApp(Settings{}, "json"));
-    Settings off;
-    off.openTextInApp = false;
-    CHECK(!OpensInApp(off, "json"));
-    CHECK(OpensInApp(off, "md"));   // documents follow their own preference
+    CHECK(!OpensInApp(Settings{}, "json"));   // the default program, unless asked
+    Settings on;
+    on.openTextInApp = true;
+    CHECK(OpensInApp(on, "json"));
+    CHECK(!OpensInApp(on, "md"));   // documents follow their own preference
 
     // What reads as text.
     CHECK(text::LooksLikeText(""));
@@ -2116,16 +2119,16 @@ void TestTextFile()
 
     platform::FileEntry entry;
     entry.path = script;
-    CHECK(OpensInApp(Settings{}, entry));
-    CHECK(!OpensInApp(off, entry));
-    entry.isExecutable = true;                    // a program is run, not read
+    CHECK(OpensInApp(on, entry));
     CHECK(!OpensInApp(Settings{}, entry));
+    entry.isExecutable = true;                    // a program is run, not read
+    CHECK(!OpensInApp(on, entry));
     entry.isExecutable = false;
     entry.path = blob;
-    CHECK(!OpensInApp(Settings{}, entry));
+    CHECK(!OpensInApp(on, entry));
     entry.path = page;
     entry.extension = "html";                     // the browser keeps its pages
-    CHECK(!OpensInApp(Settings{}, entry));
+    CHECK(!OpensInApp(on, entry));
 
     AppState state;
     OpenTab(state, dir.path);
@@ -2148,12 +2151,13 @@ void TestMarkdown()
     CHECK(md::IsMarkdown("md"));
     CHECK(md::IsMarkdown("markdown"));
     CHECK(!md::IsMarkdown("txt"));
-    CHECK(app::OpensInApp(app::Settings{}, "md"));
-    CHECK(app::OpensInApp(app::Settings{}, "pdf"));
-    app::Settings off;
-    off.openDocumentsInApp = false;
-    CHECK(!app::OpensInApp(off, "md"));
-    CHECK(app::OpensInApp(off, "png"));   // images follow their own preference
+    CHECK(!app::OpensInApp(app::Settings{}, "md"));    // the default program, unless asked
+    CHECK(!app::OpensInApp(app::Settings{}, "pdf"));
+    app::Settings on;
+    on.openDocumentsInApp = true;
+    CHECK(app::OpensInApp(on, "md"));
+    CHECK(app::OpensInApp(on, "pdf"));
+    CHECK(!app::OpensInApp(on, "png"));   // images follow their own preference
 
     // Blocks, in order, with their nesting.
     const md::Document doc = md::Parse(

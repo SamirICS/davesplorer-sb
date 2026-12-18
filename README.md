@@ -105,7 +105,10 @@ entry is greyed out everywhere else, including KDE Plasma, Windows and macOS.
 - **Selection** like Explorer: click, `Ctrl`+click, `Shift`+click, `Ctrl+A`,
   arrow keys, `Home`/`End`, `Page Up`/`Page Down`.
 - **Open** with double-click or `Enter`: folders navigate, files launch in
-  their associated program.
+  their default program (a PDF in Adobe Acrobat or Preview, whichever the
+  desktop has as its default). The built-in viewers below are on the
+  context menu's "View in Davesplorer", and the **View** menu can make
+  double-click use them instead.
 - **History**: Back/Forward/Up buttons, `Alt+Left`/`Alt+Right`/`Alt+Up`,
   `Backspace` for back, `F5` to refresh.
 - **Views**: every open location is its own dockable window, titled after
@@ -157,19 +160,19 @@ entry is greyed out everywhere else, including KDE Plasma, Windows and macOS.
   menus and keyboard (arrows move across and down the grid) all work as in
   the details table, and the choice is remembered for new views. Names are
   cut to two lines; the tooltip has the whole one.
-- **Image viewer**: double-clicking an image opens it in a file view, a
+- **Image viewer**: "View in Davesplorer" on an image opens it in a file view, a
   dockable window on the right of the folder view (drag its tab anywhere
   a folder view can go). The first file view splits the folder view in
   two; later ones join it there as tabs. Wheel zooms about the cursor, dragging pans, double-click
   flips between fit and real pixels, `+`/`-`/`0`/`1` zoom in, out, fit and
   100%, `Left`/`Right` step through the folder's images, `Ctrl+W` closes.
   The toolbar jumps the folder view to the file or opens it with the
-  default program. **View > Open images in Davesplorer** turns the
-  double-click behaviour off; the context menu's "View in Davesplorer"
+  default program. **View > Open images in Davesplorer** makes
+  double-click open images here too; the context menu's "View in Davesplorer"
   and "Open with default program" are always there. Very large images are
   shown reduced; animated GIFs show their first frame; EXIF rotation is
   not applied.
-- **PDF viewer**: double-clicking a `.pdf` shows every page in one scrolled
+- **PDF viewer**: "View in Davesplorer" on a `.pdf` shows every page in one scrolled
   column, rendered by PDFium on a thread of its own (the engine and canvas
   come from [davepdf](https://github.com/evaderkrub/davepdf)). Fit width,
   fit page, zoom (toolbar, `+`/`-`, `Ctrl`+wheel about the pointer),
@@ -190,9 +193,8 @@ entry is greyed out everywhere else, including KDE Plasma, Windows and macOS.
   folder view), another file, or a web page in the browser. Contents
   lists the headings, `Ctrl+F` finds, Source shows the text itself to
   select and copy, and an edit saved in another program is picked up
-  within a second. **View > Open PDF and Markdown in Davesplorer** turns
-  the double-click behaviour off for both; "View in Davesplorer" stays in
-  the context menu. `davesplorer file.pdf` (or `.md`) opens the folder
+  within a second. **View > Open PDF and Markdown in Davesplorer** makes
+  double-click open both here instead of in their default programs. `davesplorer file.pdf` (or `.md`) opens the folder
   with the file shown, so Davesplorer can be the desktop's handler for
   either.
 - **Text viewer**: source code, scripts, JSON, YAML, logs and the rest
@@ -207,7 +209,7 @@ entry is greyed out everywhere else, including KDE Plasma, Windows and macOS.
   in view are drawn, so a large log scrolls freely; files over 128 MB show
   their first 128 MB. An edit saved elsewhere shows within a second, and a
   view scrolled to the end stays there, so a growing log can be watched.
-  **View > Open text files in Davesplorer** turns the double-click off.
+  **View > Open text files in Davesplorer** makes double-click open them here.
 - **Extract archives** (Linux and macOS): right-click an archive for "Extract here",
   "Extract to "name/"" or "Extract to..." (a folder of your choosing);
   double-click asks which, or opens it with its program, until told what

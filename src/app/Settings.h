@@ -56,9 +56,11 @@ struct Settings
     bool  showStatusBar = true;
     bool  showDetailsPane = false;
     bool  showFolderSizes = false; // walk every folder a view shows for its size, in the background
-    bool  openImagesInApp = true;  // double-click on an image: the built-in viewer instead of the shell
-    bool  openDocumentsInApp = true;  // and on a PDF or Markdown file
-    bool  openTextInApp = true;    // and on a text file: source, scripts, JSON, logs
+    // Double-click hands every file to its default program unless one of
+    // these asks for the built-in viewer instead.
+    bool  openImagesInApp = false;    // an image
+    bool  openDocumentsInApp = false; // a PDF or Markdown file
+    bool  openTextInApp = false;      // a text file: source, scripts, JSON, logs
     ArchiveDoubleClick archiveDoubleClick = ArchiveDoubleClick::Ask;
     bool  extractNested = false;   // go on into archives found inside, each into its own folder
     bool  moveOriginals = false;   // put an archive away once it is unpacked...
