@@ -2,6 +2,7 @@
 #include "platform/DragDrop.h"
 #include "platform/Paths.h"
 #include "platform/Strings.h"
+#include "platform/WindowPlacement.h"
 
 #include "app/AppState.h"
 #include "app/Extract.h"
@@ -26,10 +27,12 @@
 #include "imgui_impl_sdlrenderer3.h"
 
 #include <cstdint>
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 namespace platform
 {
@@ -170,13 +173,21 @@ int RunApplication(int argc, char** argv)
     // "davesplorer.exe <folder-or-file>": what the shell passes when a
     // folder is opened with this program. SDL's main shim already
     // converted the arguments to UTF-8.
-    if (argc > 1 && argv[1] && argv[1][0] != '\0') app::ApplyStartArgument(state, argv[1]);
+    const bool startSearch = argc == 4 && std::string_view(argv[1]) == "--find-files";
+    if (startSearch) app::ApplyStartArgument(state, argv[2]);
+    else if (argc > 1 && argv[1] && argv[1][0] != '\0') app::ApplyStartArgument(state, argv[1]);
     state.buildInfo = BuildInfo();
     const app::Settings& s = state.settings;
 
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     if (s.windowMaximized) flags |= SDL_WINDOW_MAXIMIZED;
-    SDL_Window* window = SDL_CreateWindow("Davesplorer", s.windowWidth, s.windowHeight, flags);
+    // A size saved on a larger monitor would be centred with its top-left
+    // off the current one; cut it down to the display first.
+    const SDL_Rect primaryBounds = UsableBoundsFor(nullptr);
+    const int initialW = std::clamp(s.windowWidth, 1, primaryBounds.w);
+    const int initialH = std::clamp(s.windowHeight, 1, primaryBounds.h);
+    std::string titledPath = state.active().path;
+    SDL_Window* window = SDL_CreateWindow(app::PathName(titledPath).c_str(), initialW, initialH, flags);
     if (!window)
         {
         ShowFatal(SDL_GetError());
@@ -216,6 +227,7 @@ int RunApplication(int argc, char** argv)
     ui::fonts::Load(app::JoinPath(state.exeDir, "assets"), kBaseFontPx, fontError);
 
     ui::UiState uiState;
+    if (startSearch) ui::OpenFindFiles(state, uiState, argv[2], argv[3]);
     uiState.dpiScale = SDL_GetWindowDisplayScale(window);
     ui::ApplyAppearanceNow(s.themeIndex, s.uiScale, uiState.dpiScale);
     if (!fontError.empty()) state.statusMessage = fontError;
@@ -227,10 +239,12 @@ int RunApplication(int argc, char** argv)
     // the command line: then that is what was asked to be shown.
     const bool startArgument = argc > 1 && argv[1] && argv[1][0] != '\0';
     if (s.restoreSession && !startArgument && std::filesystem::exists(std::filesystem::path(reinterpret_cast<const char8_t*>(state.sessionFile.c_str())))) uiState.sessionToRestore = state.sessionFile;
+    KeepWindowOnScreen(window);   // accounts for the frame, which the size clamp above could not
     SDL_ShowWindow(window);
     InitDragOut(window);
 
     bool running = true;
+    bool firstFrame = true;
     while (running && !state.quitRequested)
         {
         SDL_Event event;
@@ -238,11 +252,13 @@ int RunApplication(int argc, char** argv)
         // explorer sitting idle should cost nothing. The timeout keeps
         // tooltips and blinking cursors alive; an animation asks for
         // frames at display rate.
+        bool checkWindowBounds = false;
         if (SDL_WaitEventTimeout(&event, uiState.animating ? 16 : 100))
             {
             do
                 {
                 ImGui_ImplSDL3_ProcessEvent(&event);
+                if (NeedsWindowScreenCheck(event, SDL_GetWindowID(window))) checkWindowBounds = true;
                 switch (event.type)
                     {
                     case SDL_EVENT_QUIT:
@@ -287,6 +303,7 @@ int RunApplication(int argc, char** argv)
         // out of whatever folder is showing.
         DragOutcome dragOutcome;
         if (PollDragOut(dragOutcome)) app::RefreshAll(state);
+        if (checkWindowBounds) KeepWindowOnScreen(window);
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)
             {
             SDL_Delay(50);
@@ -313,6 +330,9 @@ int RunApplication(int argc, char** argv)
         bool dragAccepted = false;
         if (DragOutInProgress(dragAccepted))
             ImGui::SetMouseCursor(dragAccepted ? ImGuiMouseCursor_Hand : ImGuiMouseCursor_NotAllowed);
+        const auto& path = state.active().path;
+        if (path != titledPath && SDL_SetWindowTitle(window, app::PathName(path).c_str()))
+            titledPath = path;
         ImGui::Render();
 
         const ImVec4& bg = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
@@ -321,6 +341,13 @@ int RunApplication(int argc, char** argv)
         SDL_RenderClear(renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
         SDL_RenderPresent(renderer);
+        if (firstFrame)
+            {
+            // Some window managers only report frame borders after the
+            // window has been shown and presented.
+            KeepWindowOnScreen(window);
+            firstFrame = false;
+            }
 
         if (uiState.fileDialogRequest != ui::FileDialog::None)
             {

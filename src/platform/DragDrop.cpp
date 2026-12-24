@@ -50,7 +50,9 @@ private:
 bool        g_haveOutcome = false;
 DragOutcome g_outcome = DragOutcome::Cancelled;
 
-bool DragFilesOut(const std::vector<std::string>& paths, DragOutcome& outcome, std::string& error)
+} // namespace
+
+bool DragFilesOut(const std::vector<std::string>& paths, DragOutcome& outcome, std::string& error, bool allowMove)
 {
     outcome = DragOutcome::Cancelled;
     if (paths.empty()) return true;
@@ -81,7 +83,7 @@ bool DragFilesOut(const std::vector<std::string>& paths, DragOutcome& outcome, s
         {
         DropSource source;
         DWORD effect = DROPEFFECT_NONE;
-        const HRESULT result = DoDragDrop(data, &source, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &effect);
+        const HRESULT result = DoDragDrop(data, &source, DROPEFFECT_COPY | DROPEFFECT_LINK | (allowMove ? DROPEFFECT_MOVE : 0), &effect);
         ok = true;
         if (result == DRAGDROP_S_DROP)
             {
@@ -100,8 +102,6 @@ bool DragFilesOut(const std::vector<std::string>& paths, DragOutcome& outcome, s
     for (PIDLIST_ABSOLUTE pidl : pidls) ILFree(pidl);
     return ok;
 }
-
-} // namespace
 
 void InitDragOut(SDL_Window*) {}
 void ShutdownDragOut() {}

@@ -367,6 +367,7 @@ void DrawMenuBar(app::AppState& state, UiState& ui)
     if (ImGui::BeginMenu("Edit"))
         {
         DrawUndoMenuItems(state, ui);
+        if (ImGui::MenuItem("Find files...", "Ctrl+Shift+F")) RequestDialog(ui, Dialog::FindFiles);
         ImGui::Separator();
         std::string clipError;
         if (ImGui::MenuItem("Cut", "Ctrl+X", false, haveSelection && inFolder) && !app::CopySelection(state, tab, true, clipError)) ShowError(ui, clipError);
@@ -501,8 +502,13 @@ void DrawMenuBar(app::AppState& state, UiState& ui)
 void HandleGlobalShortcuts(app::AppState& state, UiState& ui)
 {
     ImGuiIO& io = ImGui::GetIO();
-    if (io.WantTextInput) return;
     if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_F))
+        {
+        RequestDialog(ui, Dialog::FindFiles);
+        return;
+        }
+    if (io.WantTextInput) return;
     app::Tab& tab = state.active();
 
     auto chord = [](ImGuiKeyChord c) { return ImGui::IsKeyChordPressed(c); };

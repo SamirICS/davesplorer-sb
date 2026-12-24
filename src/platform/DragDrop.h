@@ -45,4 +45,9 @@ bool DragOutInProgress(bool& accepted);
 // the receiving program did.
 bool PollDragOut(DragOutcome& outcome);
 
+// Windows only: one blocking drag, for a caller that wants the outcome at
+// once or must not offer a move. Must be called on the thread that created
+// the window, with OLE initialized (SDL does that at startup).
+bool DragFilesOut(const std::vector<std::string>& paths, DragOutcome& outcome, std::string& error, bool allowMove = true);
+
 } // namespace platform
