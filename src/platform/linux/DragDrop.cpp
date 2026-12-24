@@ -35,7 +35,7 @@ void ShutdownDragOut()
     backend = Backend::None;
 }
 
-bool StartDragOut(const std::vector<std::string>& paths, std::string& error)
+bool StartDragOut(const std::vector<std::string>& paths, std::string& error, bool allowMove)
 {
     std::string uris;
     for (const std::string& path : paths)
@@ -54,8 +54,8 @@ bool StartDragOut(const std::vector<std::string>& paths, std::string& error)
         }
     switch (backend)
         {
-        case Backend::X11:     return x11dnd::Start(uris, error);
-        case Backend::Wayland: return wldnd::Start(uris, error);
+        case Backend::X11:     return x11dnd::Start(uris, allowMove, error);
+        case Backend::Wayland: return wldnd::Start(uris, allowMove, error);
         case Backend::None:    break;
         }
     error = "Dragging to other applications needs an X11 or Wayland desktop. Use Copy and Paste instead.";

@@ -245,7 +245,7 @@ void Shutdown()
     s = State{};
 }
 
-bool Start(const std::string& uris, std::string& error)
+bool Start(const std::string& uris, bool allowMove, std::string& error)
 {
     Dispatch();   // the press may still be waiting in the queue
     if (s.active)
@@ -272,7 +272,9 @@ bool Start(const std::string& uris, std::string& error)
     s.source = wl_data_device_manager_create_data_source(s.manager);
     wl_data_source_add_listener(s.source, &sourceListener, nullptr);
     wl_data_source_offer(s.source, kUriListMime);
-    wl_data_source_set_actions(s.source, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+    uint32_t actions = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
+    if (allowMove) actions |= WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE;
+    wl_data_source_set_actions(s.source, actions);
     wl_data_device_start_drag(s.device, s.source, s.surface, nullptr, s.pressSerial);
     wl_display_flush(s.display);
     s.active = true;

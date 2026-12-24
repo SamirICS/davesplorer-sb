@@ -34,6 +34,7 @@ const char* TitleFor(Dialog d)
 {
     switch (d)
         {
+        case Dialog::FindFiles: return "Find files";
         case Dialog::About:     return kAboutTitle;
         case Dialog::NewFolder: return kNewFolderTitle;
         case Dialog::NewFile:   return kNewFileTitle;
@@ -125,6 +126,8 @@ void DrawDialogs(app::AppState& state, UiState& ui)
         ImGui::OpenPopup(TitleFor(ui.dialog));
         }
     app::Tab& tab = state.active();
+
+    DrawFindFiles(state, ui);
 
     // --- About: always modal, per the brief.
     if (BeginModal(kAboutTitle))

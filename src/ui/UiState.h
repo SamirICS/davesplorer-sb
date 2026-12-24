@@ -14,6 +14,8 @@
 #include <unordered_set>
 #include <vector>
 
+namespace search { class SearchEngine; }
+
 namespace ui
 {
 
@@ -26,10 +28,13 @@ enum class FileDialog
     ExtractDest,   // Extract to...: a folder
 };
 
+struct FindFilesState;
+
 enum class Dialog
 {
     None,
     About,
+    FindFiles,
     NewFolder,
     NewFile,
     Rename,
@@ -158,6 +163,8 @@ struct UiState
 
     // Dialogs. `requested` is consumed by the dialog drawer, which lives in
     // the host window so OpenPopup and BeginPopupModal share an ID stack.
+    std::shared_ptr<FindFilesState> findFiles;
+    std::shared_ptr<search::SearchEngine> searchEngine; // reuse the last snapshot across dialog opens
     Dialog      dialog = Dialog::None;
     bool        dialogRequested = false;
     std::string dialogText;      // name being typed
@@ -215,6 +222,7 @@ struct UiState
     std::string dropHoverPathNext;
     bool        rowDropHovered = false;      // a row took the drop this frame; the background must not
     bool        externalDragRequested = false; // the drag left the window: the host hands it to the desktop
+    bool        externalDragCopyOnly = false;  // that drag must not offer a move (Find files results)
 
     // A drag from another program, as SDL reports it.
     struct ExternalDrop

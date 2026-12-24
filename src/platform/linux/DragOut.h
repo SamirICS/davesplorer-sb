@@ -21,7 +21,7 @@ namespace x11dnd
 {
 bool Init(SDL_Window* window);
 void Shutdown();
-bool Start(const std::string& uris, std::string& error);
+bool Start(const std::string& uris, bool allowMove, std::string& error);
 bool InProgress(bool& accepted);
 bool Poll(DragOutcome& outcome);
 } // namespace x11dnd
@@ -30,7 +30,7 @@ namespace wldnd
 {
 bool Init(SDL_Window* window);
 void Shutdown();
-bool Start(const std::string& uris, std::string& error);
+bool Start(const std::string& uris, bool allowMove, std::string& error);
 bool InProgress(bool& accepted);
 bool Poll(DragOutcome& outcome);
 } // namespace wldnd

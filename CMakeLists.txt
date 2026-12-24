@@ -229,6 +229,14 @@ add_library(dsp_app STATIC
     src/app/TextFile.cpp
     src/app/Extract.cpp
     src/platform/PdfEngine.cpp
+    src/search/Matcher.cpp
+    src/search/FileIndex.cpp
+    src/search/Parallel.cpp
+    src/search/Export.cpp
+    src/search/SearchEngine.cpp
+    $<$<PLATFORM_ID:Windows>:src/search/EnumMftWin32.cpp>
+    $<$<PLATFORM_ID:Windows>:src/search/EnumWalkWin32.cpp>
+    $<$<NOT:$<PLATFORM_ID:Windows>>:src/search/EnumWalkPosix.cpp>
     ${DSP_PLATFORM_DIR}/Strings.${DSP_PLATFORM_EXT}
     ${DSP_PLATFORM_DIR}/Paths.${DSP_PLATFORM_EXT}
     ${DSP_PLATFORM_DIR}/FileSystem.${DSP_PLATFORM_EXT}
@@ -276,8 +284,9 @@ add_library(dsp_ui STATIC
     src/ui/Layouts.cpp
     src/ui/Textures.cpp
     src/ui/Thumbnails.cpp
+    src/ui/FindFiles.cpp
     src/ui/Dialogs.cpp)
-target_link_libraries(dsp_ui PUBLIC dsp_app imgui)
+target_link_libraries(dsp_ui PUBLIC dsp_app imgui PRIVATE SDL3::SDL3-static)
 
 # ---------------------------------------------------------------------------
 # The application.
@@ -288,7 +297,8 @@ target_link_libraries(dsp_ui PUBLIC dsp_app imgui)
 # whatever launched it.
 add_executable(davesplorer WIN32 MACOSX_BUNDLE
     src/main.cpp
-    src/platform/Host.cpp)
+    src/platform/Host.cpp
+    src/platform/WindowPlacement.cpp)
 if(WIN32)
     target_sources(davesplorer PRIVATE src/platform/app.rc)
 endif()
@@ -410,6 +420,13 @@ elseif(APPLE)
             COMMAND install_name_tool -change "./libpdfium.dylib" "$<TARGET_FILE:pdfium>" "$<TARGET_FILE:${dsp_test}>")
     endforeach()
 endif()
+
+add_executable(davesplorer_window_tests tests/window_tests.cpp src/platform/WindowPlacement.cpp)
+target_include_directories(davesplorer_window_tests PRIVATE src)
+target_link_libraries(davesplorer_window_tests PRIVATE dsp_strict SDL3::SDL3-static)
+set_target_properties(davesplorer_window_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${DSP_TEST_DIR}")
+add_test(NAME window_tests COMMAND davesplorer_window_tests)
+set_tests_properties(window_tests PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
 
 if(NOT WIN32)
     # A memory GSettings backend and a private XDG data directory: the dash
