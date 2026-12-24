@@ -35,7 +35,10 @@ void ShutdownDragOut();
 // On Windows DoDragDrop blocks until the drop. On Linux the drag runs
 // alongside the main loop, which must keep pumping events: the other
 // program's requests for the data arrive through them.
-bool StartDragOut(const std::vector<std::string>& paths, std::string& error);
+//
+// Without `allowMove` only a copy (or a link, on Windows) is offered: for
+// items the app is not showing in a folder it could refresh afterwards.
+bool StartDragOut(const std::vector<std::string>& paths, std::string& error, bool allowMove = true);
 
 // True while a drag is in flight. `accepted` says whether the program under
 // the pointer would take a drop there.

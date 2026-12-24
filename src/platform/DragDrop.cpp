@@ -106,9 +106,9 @@ bool DragFilesOut(const std::vector<std::string>& paths, DragOutcome& outcome, s
 void InitDragOut(SDL_Window*) {}
 void ShutdownDragOut() {}
 
-bool StartDragOut(const std::vector<std::string>& paths, std::string& error)
+bool StartDragOut(const std::vector<std::string>& paths, std::string& error, bool allowMove)
 {
-    const bool ok = DragFilesOut(paths, g_outcome, error);
+    const bool ok = DragFilesOut(paths, g_outcome, error, allowMove);
     g_haveOutcome = true;
     return ok;
 }

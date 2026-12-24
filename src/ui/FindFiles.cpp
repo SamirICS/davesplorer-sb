@@ -110,7 +110,7 @@ bool Activate(app::AppState& state, FindFilesState& find, const search::FileInde
     return false;
 }
 
-bool DrawResults(app::AppState& state, FindFilesState& find, const search::Results& results)
+bool DrawResults(app::AppState& state, UiState& ui, FindFilesState& find, const search::Results& results)
 {
     constexpr auto flags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_Reorderable |
                            ImGuiTableFlags_Sortable | ImGuiTableFlags_SortTristate | ImGuiTableFlags_ScrollY |
@@ -171,6 +171,18 @@ bool DrawResults(app::AppState& state, FindFilesState& find, const search::Resul
                 platform::DragOutcome outcome;
                 platform::DragFilesOut({index.FullPath(id)}, outcome, find.message, false);
                 ImGui::GetIO().AddMouseButtonEvent(0, false);
+            }
+            (void)ui;
+#else
+            // The drag runs alongside the main loop here, so the host
+            // starts it after this frame, as it does for a drag out of a
+            // pane. A result is not a row in a folder the app could
+            // refresh, so only a copy is offered.
+            if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0) && !ui.externalDragRequested)
+            {
+                ui.dragPaths = {index.FullPath(id)};
+                ui.externalDragCopyOnly = true;
+                ui.externalDragRequested = true;
             }
 #endif
             if (ImGui::BeginPopupContextItem("Actions"))
@@ -323,7 +335,7 @@ void DrawFindFiles(app::AppState& state, UiState& ui)
                     app::WithThousands(status.results->rows.size()).c_str(), status.results->elapsedMs,
                     app::WithThousands(status.indexed).c_str(), status.buildMs, status.mode.c_str());
         if (status.skipped) ImGui::Text("%s folders unreadable", app::WithThousands(status.skipped).c_str());
-        if (DrawResults(state, find, *status.results)) open = false;
+        if (DrawResults(state, ui, find, *status.results)) open = false;
     }
     if (!open || (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape)))
     {

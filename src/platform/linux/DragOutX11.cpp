@@ -45,6 +45,7 @@ struct Atoms
 struct Drag
 {
     bool        active = false;
+    bool        allowMove = true;
     std::string uris;
 
     Window target = None;     // the XdndAware window under the pointer
@@ -213,11 +214,12 @@ void SendLeave()
     drag.target = None;
 }
 
-// Shift asks for a move, as in every file manager; anything else offers a
-// copy, which is all a browser or a chat window can take anyway.
+// Shift asks for a move, as in every file manager, unless this drag may
+// only copy; anything else offers a copy, which is all a browser or a chat
+// window can take anyway.
 void SendPosition(int x, int y, Time time, unsigned mods)
 {
-    const Atom action = (mods & ShiftMask) && !(mods & ControlMask) ? atoms.actionMove : atoms.actionCopy;
+    const Atom action = drag.allowMove && (mods & ShiftMask) && !(mods & ControlMask) ? atoms.actionMove : atoms.actionCopy;
     SendToTarget(atoms.position, 0, ((long)x << 16) | ((long)y & 0xffff), (long)time, (long)action);
     drag.awaitingStatus = true;
     drag.havePending = false;
@@ -317,7 +319,7 @@ void OnFinished(const XClientMessageEvent& m)
         action = (Atom)m.data.l[2];
         }
     if (!success) End(DragOutcome::Cancelled);
-    else if (action == atoms.actionMove) End(DragOutcome::Moved);
+    else if (action == atoms.actionMove && drag.allowMove) End(DragOutcome::Moved);
     else if (action == atoms.actionLink) End(DragOutcome::Linked);
     else End(DragOutcome::Copied);
 }
@@ -459,7 +461,7 @@ void Shutdown()
     display = nullptr;
 }
 
-bool Start(const std::string& uris, std::string& error)
+bool Start(const std::string& uris, bool allowMove, std::string& error)
 {
     if (drag.active)
         {
@@ -489,6 +491,7 @@ bool Start(const std::string& uris, std::string& error)
     HoldCapture();
     drag = Drag{};
     drag.active = true;
+    drag.allowMove = allowMove;
     drag.uris = uris;
     OnMotion(rx, ry, CurrentTime, mods);
     XFlush(display);

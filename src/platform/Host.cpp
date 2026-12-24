@@ -368,12 +368,14 @@ int RunApplication(int argc, char** argv)
         if (uiState.externalDragRequested)
             {
             uiState.externalDragRequested = false;
+            const bool allowMove = !uiState.externalDragCopyOnly;
+            uiState.externalDragCopyOnly = false;
             const std::vector<std::string> paths = uiState.dragPaths;
             uiState.dragPaths.clear();
             ImGui::ClearDragDrop();
             io.AddMouseButtonEvent(0, false);
             std::string error;
-            if (!StartDragOut(paths, error)) state.statusMessage = error;
+            if (!StartDragOut(paths, error, allowMove)) state.statusMessage = error;
             }
         }
 
