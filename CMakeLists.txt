@@ -232,6 +232,7 @@ add_library(dsp_app STATIC
     ${DSP_PLATFORM_DIR}/Strings.${DSP_PLATFORM_EXT}
     ${DSP_PLATFORM_DIR}/Paths.${DSP_PLATFORM_EXT}
     ${DSP_PLATFORM_DIR}/FileSystem.${DSP_PLATFORM_EXT}
+    ${DSP_PLATFORM_DIR}/FolderWatch.${DSP_PLATFORM_EXT}
     ${DSP_PLATFORM_DIR}/Clipboard.${DSP_PLATFORM_EXT}
     ${DSP_PLATFORM_DIR}/DragDrop.${DSP_PLATFORM_EXT}
     ${DSP_PLATFORM_DIR}/Shell.${DSP_PLATFORM_EXT})
@@ -245,7 +246,7 @@ elseif(APPLE)
     target_sources(dsp_app PRIVATE src/platform/ArchivePosix.cpp)
     target_link_libraries(dsp_app PUBLIC dsp_libarchive SDL3::SDL3-static
         "-framework Foundation" "-framework AppKit" "-framework UniformTypeIdentifiers"
-        "-framework QuickLookThumbnailing")
+        "-framework QuickLookThumbnailing" "-framework CoreServices")
     target_compile_options(dsp_strict INTERFACE -Wall -Wextra -Wpedantic -Werror)
 else()
     target_sources(dsp_app PRIVATE src/platform/linux/DragOutX11.cpp src/platform/linux/DragOutWayland.cpp

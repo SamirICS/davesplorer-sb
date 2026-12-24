@@ -289,6 +289,7 @@ int RunApplication(int argc, char** argv)
         if (PollDragOut(dragOutcome)) app::RefreshAll(state);
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)
             {
+            app::PauseFolderWatching(state);
             SDL_Delay(50);
             continue;
             }

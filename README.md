@@ -111,6 +111,11 @@ entry is greyed out everywhere else, including KDE Plasma, Windows and macOS.
   double-click use them instead.
 - **History**: Back/Forward/Up buttons, `Alt+Left`/`Alt+Right`/`Alt+Up`,
   `Backspace` for back, `F5` to refresh.
+- **Live folders** (macOS and Linux): a file or folder another program
+  creates, removes, renames or writes shows up in the view within a moment,
+  without `F5`. The list keeps its scroll position, selection and the
+  folders opened in it. Nothing is watched while the window is minimized;
+  the views catch up when it comes back. On Windows `F5` is still the way.
 - **Views**: every open location is its own dockable window, titled after
   its folder. New views (`Ctrl+T`, the `+` toolbar button, "Open in new
   view") appear as tabs beside the active view; drag a tab out to dock it

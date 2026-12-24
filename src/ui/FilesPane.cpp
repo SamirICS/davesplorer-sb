@@ -523,7 +523,10 @@ void NoticeNewListing(app::Tab& tab, ViewUi& v)
     // A new listing normally starts at the top, but if it arrived with a
     // focused item -- a command-line /select, or a file kept across a
     // refresh -- bring that into view instead, the way Explorer does.
-    if (tab.focused >= 0) v.scrollToEntry = tab.focused;
+    // Not when the folder was only re-read because another program changed
+    // it: the list stays where the user was reading it.
+    if (tab.quietGeneration == tab.listingGeneration) {}
+    else if (tab.focused >= 0) v.scrollToEntry = tab.focused;
     else ImGui::SetScrollY(0.0f);
     // A reload replaces the items the lasso was drawn over; cancel it.
     v.lassoPending = v.lassoActive = false;

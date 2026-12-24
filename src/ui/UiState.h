@@ -203,8 +203,10 @@ struct UiState
     std::string                 gitQueryPath;
     std::vector<app::GitRemote> gitRemotes;
 
-    // Navigation tree: subfolders per path, filled on first expand.
+    // Navigation tree: subfolders per path, filled on first expand; and
+    // the AppState::outsideChanges it was last emptied for.
     std::unordered_map<std::string, std::vector<std::string>> treeChildren;
+    uint64_t seenOutsideChanges = 0;
 
     // Drag and drop inside the app: the paths being dragged and the folder
     // under the cursor (last frame's answer, used by the drag tooltip).

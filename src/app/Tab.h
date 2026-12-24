@@ -4,6 +4,7 @@
 #include "app/Settings.h"
 #include "platform/FileSystem.h"
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -71,11 +72,24 @@ struct Tab
     ViewMode viewMode = ViewMode::Details;    // starts from the setting; each view can differ
     std::string error;                        // last listing failure, shown in place of the list
     bool needsReload = true;
+    // The reload is for a change another program made to the folder: the
+    // view stays where it is, with its scroll and the folders opened in it.
+    bool quietReload = false;
     std::string selectOnLoad;                 // entry to select once the next listing arrives
 
     // Rises with every reload so the interface can notice a new listing
     // (scroll to top, forget stale row state) without comparing vectors.
     uint64_t listingGeneration = 0;
+    // The listingGeneration a quiet reload produced, so the interface can
+    // tell that one apart and leave the scroll alone.
+    uint64_t quietGeneration = 0;
+
+    // Something changed in a folder this view shows. The reload waits a
+    // moment for the rest of a burst, and for a second since the last one
+    // so a folder being written to steadily is not re-read every frame.
+    bool changedOutside = false;
+    std::chrono::steady_clock::time_point changeReloadAt{};
+    std::chrono::steady_clock::time_point lastChangeReload{};
 
     // Rises whenever a walk is abandoned, which is more often than the
     // listing changes: a folder read on the worker thread carries the token

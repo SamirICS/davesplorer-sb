@@ -21,6 +21,7 @@
 #include "app/TreeScan.h"
 #include "platform/Clipboard.h"
 #include "platform/FileSystem.h"
+#include "platform/FolderWatch.h"
 #include "platform/PdfEngine.h"
 #include "platform/Shell.h"
 #include "platform/Strings.h"
@@ -2763,6 +2764,122 @@ void TestExtract()
 }
 #endif
 
+#ifndef _WIN32
+// Ticks as the frame loop does until the tab has this many entries, or a
+// few seconds have gone: the platform reports a change when it gets to it.
+bool TickUntilEntries(app::AppState& state, const app::Tab& tab, size_t count)
+{
+    for (int i = 0; i < 500; ++i)
+        {
+        app::TickAppState(state);
+        if (tab.entries.size() == count && !tab.changedOutside) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    return false;
+}
+
+// What another program does to a folder shows up without a refresh, and
+// without disturbing the view.
+void TestFolderChanges()
+{
+    TempDir tmp("watch");
+    tmp.file("alpha.txt", "aaa");
+    const std::string sub = tmp.dir("sub");
+    std::ofstream(std::filesystem::path(reinterpret_cast<const char8_t*>(app::JoinPath(sub, "inner.txt").c_str()))) << "i";
+
+    app::AppState state;
+    app::InitAppState(state, tmp.path);
+    state.tabs.clear();
+    app::OpenTab(state, tmp.path);
+    app::Tab& tab = state.active();
+    app::TickAppState(state);
+    CHECK_EQ(tab.entries.size(), (size_t)2);
+    CHECK_EQ(state.watchedFolders.size(), (size_t)1);
+
+    auto entry = [&](const char* name) {
+        for (size_t i = 0; i < tab.entries.size(); ++i)
+            if (tab.entries[i].name == name) return (int)i;
+        return -1;
+    };
+    tab.selected[(size_t)entry("alpha.txt")] = 1;
+    tab.focused = entry("alpha.txt");
+
+    // A new file, then a new folder.
+    const uint64_t loud = tab.listingGeneration;
+    tmp.file("beta.txt", "bbb");
+    CHECK(TickUntilEntries(state, tab, 3));
+    CHECK(entry("beta.txt") >= 0);
+    CHECK(tab.listingGeneration > loud);
+    CHECK_EQ(tab.quietGeneration, tab.listingGeneration);   // the list is not scrolled
+    CHECK_EQ(app::SelectedCount(tab), 1);
+    CHECK_EQ(tab.focused, entry("alpha.txt"));
+    CHECK(state.outsideChanges > 0);
+    tmp.dir("made");
+    CHECK(TickUntilEntries(state, tab, 4));
+    CHECK(entry("made") >= 0);
+
+    // A folder opened in place is watched too, and stays open.
+    app::ExpandEntry(tab, state.settings, entry("sub"));
+    PumpUntilQuiet(state);
+    CHECK_EQ(tab.entries.size(), (size_t)5);
+    app::TickAppState(state);
+    CHECK_EQ(state.watchedFolders.size(), (size_t)2);
+    std::ofstream(std::filesystem::path(reinterpret_cast<const char8_t*>(app::JoinPath(sub, "second.txt").c_str()))) << "s";
+    CHECK(TickUntilEntries(state, tab, 6));
+    CHECK(tab.nodes[(size_t)entry("sub")].expanded);
+    CHECK_EQ(tab.nodes[(size_t)entry("second.txt")].parent, entry("sub"));
+    CHECK_EQ(tab.visible.size(), (size_t)6);
+    CHECK_EQ(app::SelectedCount(tab), 1);
+
+    // Something removed goes as well.
+    std::string error;
+    CHECK(platform::DeletePermanently({ app::JoinPath(tmp.path, "beta.txt") }, error));
+    CHECK(TickUntilEntries(state, tab, 5));
+    CHECK_EQ(entry("beta.txt"), -1);
+
+    // While the interface is using the listing the reload waits.
+    state.holdChangeReloads = true;
+    tmp.file("gamma.txt", "ggg");
+    for (int i = 0; i < 500 && !tab.changedOutside; ++i)
+        {
+        app::TickAppState(state);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    CHECK(tab.changedOutside);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    app::TickAppState(state);
+    CHECK_EQ(tab.entries.size(), (size_t)5);
+    state.holdChangeReloads = false;
+    CHECK(TickUntilEntries(state, tab, 6));
+    CHECK(entry("gamma.txt") >= 0);
+
+    // Minimized, nothing is watched; what changed meanwhile is there on
+    // the way back.
+    app::PauseFolderWatching(state);
+    CHECK(state.watchedFolders.empty());
+    tmp.file("delta.txt", "ddd");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK_EQ(tab.entries.size(), (size_t)6);
+    CHECK(TickUntilEntries(state, tab, 7));
+    CHECK(entry("delta.txt") >= 0);
+    CHECK_EQ(tab.quietGeneration, tab.listingGeneration);
+    CHECK_EQ(state.watchedFolders.size(), (size_t)2);
+
+    // An ordinary refresh still starts the list from the top.
+    app::Refresh(tab);
+    app::TickAppState(state);
+    CHECK(tab.quietGeneration != tab.listingGeneration);
+
+    // Going elsewhere moves the watch with the view.
+    std::string ignored;
+    CHECK(app::NavigateTo(tab, sub, ignored));
+    app::TickAppState(state);
+    CHECK_EQ(state.watchedFolders.size(), (size_t)1);
+    CHECK_EQ(state.watchedFolders[0], sub);
+    platform::WatchFolders({});
+}
+#endif
+
 int main()
 {
 #ifndef _WIN32
@@ -2800,6 +2917,9 @@ int main()
     TestPinsAndLayouts();
     TestGitRemotes();
     TestExpandedTree();
+#ifndef _WIN32
+    TestFolderChanges();
+#endif
 #ifdef __linux__
     TestFolderSizes();
 #endif

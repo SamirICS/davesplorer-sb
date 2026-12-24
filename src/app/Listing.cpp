@@ -326,10 +326,46 @@ void FolderSizesToggled(AppState& state)
     for (Tab& tab : state.tabs) tab.sizesVersion = 0;
 }
 
+namespace
+{
+
+// Reads again, at once, the folders that were open in the view before a
+// quiet reload. Not through the worker: rows that vanished for a frame and
+// came back would move the list under the user, which is the one thing a
+// quiet reload must not do.
+void ReopenFolders(Tab& tab, const Settings& settings, const std::unordered_set<std::string>& open)
+{
+    if (open.empty()) return;
+    // Children land past the end, so the loop reaches folders opened
+    // inside folders as it goes.
+    for (size_t i = 0; i < tab.entries.size(); ++i)
+        {
+        const platform::FileEntry& e = tab.entries[i];
+        if (!e.isDirectory || e.isReparsePoint || !open.count(e.path)) continue;
+        if (tab.nodes[i].depth + 1 >= kMaxTreeDepth || tab.entries.size() >= kMaxTreeEntries) continue;
+        treescan::Batch batch;
+        batch.parentEntry = (int)i;
+        std::string error;
+        platform::ListDirectory(e.path, batch.entries, error);
+        MergeBatch(tab, settings, batch);
+        }
+}
+
+} // namespace
+
 void ReloadIfNeeded(Tab& tab, const Settings& settings)
 {
     if (!tab.needsReload) return;
     tab.needsReload = false;
+    const bool quiet = tab.quietReload;
+    tab.quietReload = false;
+
+    // Folders opened one at a time come back on a quiet reload. A whole
+    // tree is walked again by the worker either way.
+    std::unordered_set<std::string> open;
+    if (quiet && !tab.expandAll)
+        for (size_t i = 0; i < tab.nodes.size() && i < tab.entries.size(); ++i)
+            if (tab.nodes[i].expanded) open.insert(tab.entries[i].path);
 
     // Paths, not names: the same name turns up in every other subfolder
     // once a tree is expanded.
@@ -369,6 +405,7 @@ void ReloadIfNeeded(Tab& tab, const Settings& settings)
     tab.selected.assign(tab.entries.size(), 0);
     tab.focused = -1;
     tab.anchor = -1;
+    ReopenFolders(tab, settings, open);
     for (size_t i = 0; i < tab.entries.size(); ++i)
         {
         if (keep.count(tab.entries[i].path)) tab.selected[i] = 1;
@@ -384,8 +421,9 @@ void ReloadIfNeeded(Tab& tab, const Settings& settings)
         }
     tab.selectOnLoad.clear();
     ++tab.listingGeneration;
+    if (quiet) tab.quietGeneration = tab.listingGeneration;
     // The new listing is walked again from the top; folders opened one at a
-    // time are not restored.
+    // time are restored only by a quiet reload.
     if (tab.expandAll && !tab.path.empty()) RequestSubfolders(tab, settings, 0, tab.entries.size());
     tab.scanning = treescan::Busy(tab.id);
     // Sizes already known sort the first frame right.

@@ -8,6 +8,7 @@
 #include "app/TextFile.h"
 #include "app/TreeScan.h"
 #include "platform/Clipboard.h"
+#include "platform/FolderWatch.h"
 #include "platform/Strings.h"
 
 #include <algorithm>
@@ -218,17 +219,107 @@ void CloseTab(AppState& state, int index)
     else if (state.activeTab > index) --state.activeTab;
 }
 
+namespace
+{
+
+// How many folders one view has watched: its own and the ones opened in
+// it. A fully expanded tree can hold thousands, and a change deep inside
+// one is what F5 is for.
+constexpr size_t kMaxWatchedPerTab = 64;
+
+// The folders a view shows the contents of, its own first.
+void ShownFolders(const Tab& tab, std::vector<std::string>& out)
+{
+    if (tab.path.empty()) return;   // This PC follows the drive list instead
+    out.push_back(tab.path);
+    size_t count = 1;
+    for (size_t i = 0; i < tab.nodes.size() && i < tab.entries.size() && count < kMaxWatchedPerTab; ++i)
+        {
+        if (!tab.nodes[i].expanded) continue;
+        out.push_back(tab.entries[i].path);
+        ++count;
+        }
+}
+
+// A file saved, downloaded or deleted by another program shows up without
+// a refresh. The reload is a quiet one: it must not move a list the user
+// is in the middle of reading.
+void PumpFolderChanges(AppState& state, std::chrono::steady_clock::time_point now)
+{
+    if (state.watchPaused)
+        {
+        // Back from being minimized: what changed meanwhile went unseen.
+        state.watchPaused = false;
+        for (Tab& tab : state.tabs)
+            {
+            if (tab.path.empty() || tab.changedOutside) continue;
+            tab.changedOutside = true;
+            tab.changeReloadAt = now;
+            }
+        }
+
+    std::vector<std::string> shown;
+    for (const Tab& tab : state.tabs) ShownFolders(tab, shown);
+    std::sort(shown.begin(), shown.end());
+    shown.erase(std::unique(shown.begin(), shown.end()), shown.end());
+    if (shown != state.watchedFolders)
+        {
+        platform::WatchFolders(shown);
+        state.watchedFolders = std::move(shown);
+        }
+
+    std::vector<std::string> changed;
+    platform::TakeChangedFolders(changed);
+    if (!changed.empty())
+        {
+        std::sort(changed.begin(), changed.end());
+        std::vector<std::string> mine;
+        for (Tab& tab : state.tabs)
+            {
+            if (tab.changedOutside) continue;
+            mine.clear();
+            ShownFolders(tab, mine);
+            bool hit = false;
+            for (const std::string& folder : mine)
+                hit = hit || std::binary_search(changed.begin(), changed.end(), folder);
+            if (!hit) continue;
+            tab.changedOutside = true;
+            tab.changeReloadAt = std::max(now + std::chrono::milliseconds(150),
+                                          tab.lastChangeReload + std::chrono::milliseconds(1000));
+            }
+        }
+
+    if (state.holdChangeReloads) return;
+    for (Tab& tab : state.tabs)
+        {
+        if (!tab.changedOutside || now < tab.changeReloadAt) continue;
+        tab.changedOutside = false;
+        tab.lastChangeReload = now;
+        ++state.outsideChanges;
+        // A reload already asked for (the user went somewhere, or pressed
+        // F5) covers it, and keeps its own manners.
+        if (tab.needsReload) continue;
+        tab.needsReload = true;
+        tab.quietReload = true;
+        }
+}
+
+} // namespace
+
 void TickAppState(AppState& state)
 {
+    const auto now = std::chrono::steady_clock::now();
     // Folders read in the background land first, so a view that is filling
     // in never skips a frame behind a reload.
     PumpTreeScan(state);
     PumpProgramScans(state);
+    // Before the reloads: a folder is watched from just before it is read,
+    // so nothing written in between is missed.
+    PumpFolderChanges(state, now);
     for (Tab& tab : state.tabs)
         ReloadIfNeeded(tab, state.settings);
 
     // A USB disk plugged in after launch shows up without a refresh.
-    const auto now = std::chrono::steady_clock::now();
     if (platform::DrivesChanged())
         {
         RefreshDrives(state);
@@ -245,6 +336,18 @@ void TickAppState(AppState& state)
     // describes what a paste would do.
     if (!state.clipboard.paths.empty() && platform::ClipboardSequence() != state.clipboardOwnedSeq)
         state.clipboard = Clipboard{};
+}
+
+void PauseFolderWatching(AppState& state)
+{
+    if (state.watchPaused) return;
+    state.watchPaused = true;
+    state.watchedFolders.clear();
+    platform::WatchFolders({});
+    // Whatever was noticed and not yet acted on is covered by the re-read
+    // on the way back.
+    std::vector<std::string> dropped;
+    platform::TakeChangedFolders(dropped);
 }
 
 void RefreshDrives(AppState& state)

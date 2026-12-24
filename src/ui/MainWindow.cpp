@@ -573,6 +573,13 @@ void DrawFrame(app::AppState& state, UiState& ui)
     ui.wheelTaken = false;
     thumbnails::Pump();
     textures::Pump();
+    // A view re-read because another program changed its folder: a folder
+    // made or removed there belongs in the navigation tree too.
+    if (ui.seenOutsideChanges != state.outsideChanges)
+        {
+        ui.seenOutsideChanges = state.outsideChanges;
+        ui.treeChildren.clear();
+        }
     BeginDragDropFrame(state, ui);
     TickExtract(state, ui);
 
@@ -670,6 +677,13 @@ void DrawFrame(app::AppState& state, UiState& ui)
     if (ui.showDemo) ImGui::ShowDemoWindow(&ui.showDemo);
 
     HandleGlobalShortcuts(state, ui);
+
+    // A dialog or menu holds the index of the entry it is about, and a
+    // lasso or drag the rows under it: a folder changed by another program
+    // is re-read once those are done with.
+    state.holdChangeReloads = ui.dialog != Dialog::None || ui.dialogRequested || ui.externalDrop.active ||
+                              ImGui::IsAnyMouseDown() ||
+                              ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 }
 
 } // namespace ui

@@ -86,6 +86,17 @@ struct AppState
     std::string savedSettingsText;
     std::chrono::steady_clock::time_point settingsCheckAt{};
 
+    // Folders the platform is watching for changes made by other programs,
+    // sorted; and whether reloads for such changes should wait, which the
+    // interface asks for while indices into a listing are in use (a dialog
+    // or menu is open, the mouse is held down).
+    std::vector<std::string> watchedFolders;
+    bool holdChangeReloads = false;
+    bool watchPaused = false;    // nothing is watched while the window is minimized
+    // Rises whenever a view re-read for such a change, for whatever else
+    // caches folder contents (the navigation tree).
+    uint64_t outsideChanges = 0;
+
     std::string statusMessage;   // transient note for the status bar
     std::string viewOnStart;     // a file named on the command line that the built-in viewer shows
     bool quitRequested = false;
@@ -121,9 +132,15 @@ void SetPinned(AppState& state, int index, bool pinned);
 int  OpenTab(AppState& state, const std::string& path);
 void CloseTab(AppState& state, int index);
 
-// Once per frame: reloads any tab that asked for it, syncs clipboard facts,
-// and picks up drives mounted or unmounted since the last frame.
+// Once per frame: reloads any tab that asked for it or whose folder another
+// program changed, syncs clipboard facts, and picks up drives mounted or
+// unmounted since the last frame.
 void TickAppState(AppState& state);
+
+// While the window is minimized nothing is watched, so a program nobody is
+// looking at costs nothing. The next TickAppState watches again and re-reads
+// every view once, quietly, for whatever changed in between.
+void PauseFolderWatching(AppState& state);
 
 // Reads the drive list again; views on This PC re-read with it.
 void RefreshDrives(AppState& state);
